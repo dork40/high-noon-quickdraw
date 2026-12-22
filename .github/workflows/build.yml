@@ -26,3 +26,6 @@ jobs:
       # This repository intentionally has no lockfile, so npm ci/cache are not reliable.
       - run: npm install --no-audit --no-fund
       - run: npm run build
+      # Uses the Chrome that is already on the runner.
+      - if: matrix.project.name == 'client'
+        run: npm test

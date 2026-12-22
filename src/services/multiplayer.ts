@@ -1,4 +1,4 @@
-import { createClient, type RealtimeChannel, type SupabaseClient } from "@supabase/supabase-js";
+import type { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
 import type { MultiplayerGameMode, MultiplayerRound, QuickMatchQueueEntry, Room, RoomRoundState, RoomStatus, RpsChoice } from "../types";
 import { minimumTrailAccuracy, minimumTrailProgress } from "../game/trail";
 import { authority, fetchTurnCredentials } from "./authority";
@@ -48,7 +48,8 @@ export interface MultiplayerService {
 
 const url = import.meta.env.VITE_SUPABASE_URL;
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-const client: SupabaseClient | null = url && key ? createClient(url, key) : null;
+let client: SupabaseClient | null = null;
+let clientLoading: Promise<SupabaseClient> | undefined;
 let room: Room | null = null;
 let channel: RealtimeChannel | null = null;
 let quickMatchChannel: RealtimeChannel | null = null;
@@ -154,9 +155,15 @@ async function handleSignal(payload: { type?: string; sdp?: RTCSessionDescriptio
   else if (payload.type === "ice" && payload.candidate && peer) await peer.addIceCandidate(payload.candidate).catch(() => undefined);
 }
 
-function requireClient(): SupabaseClient {
-  if (!client) throw new MultiplayerError("Multiplayer is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.");
-  return client;
+// Most of the JavaScript is the Supabase client, so it is only downloaded for multiplayer.
+async function requireClient(): Promise<SupabaseClient> {
+  if (client) return client;
+  if (!url || !key) throw new MultiplayerError("Multiplayer is not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.");
+  clientLoading ??= import("@supabase/supabase-js").then(({ createClient }) => client = createClient(url, key)).catch(() => {
+    clientLoading = undefined;
+    throw new MultiplayerError("Multiplayer could not be loaded. Check your connection, then reload the page.");
+  });
+  return clientLoading;
 }
 
 function mapRoom(row: RoomRow): Room {
@@ -182,7 +189,7 @@ function explain(error: { message: string; code?: string }): MultiplayerError {
 }
 
 async function userId() {
-  const supabase = requireClient();
+  const supabase = await requireClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (user) return localUserId = user.id;
   const { data, error } = await supabase.auth.signInAnonymously();
@@ -198,19 +205,19 @@ function roomCode() {
 
 async function updateRoom(values: Partial<RoomRow>) {
   if (!room) throw new MultiplayerError("Create or join a room first.");
-  const { data, error } = await requireClient().from("duel_rooms").update(values).eq("code", room.code).select().single<RoomRow>();
+  const { data, error } = await (await requireClient()).from("duel_rooms").update(values).eq("code", room.code).select().single<RoomRow>();
   if (error) throw explain(error);
   room = mapRoom(data);
   return room;
 }
 
 export const multiplayer: MultiplayerService = {
-  isConfigured: () => Boolean(client),
+  isConfigured: () => Boolean(url && key),
   authenticate: userId,
 
   async createRoom(mode = "original-quick-draw") {
     const hostId = await userId();
-    const supabase = requireClient();
+    const supabase = await requireClient();
     for (let attempt = 0; attempt < 5; attempt++) {
       const { data, error } = await supabase.from("duel_rooms").insert({
         code: roomCode(), host_id: hostId, mode, status: "lobby", round_state: { hostReady: false, guestReady: false },
@@ -225,7 +232,7 @@ export const multiplayer: MultiplayerService = {
     const guestId = await userId();
     const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (code.length !== 6) throw new MultiplayerError("Enter the six-character room code.");
-    const { data, error } = await requireClient().from("duel_rooms").update({ guest_id: guestId }).eq("code", code).is("guest_id", null).neq("host_id", guestId).select().maybeSingle<RoomRow>();
+    const { data, error } = await (await requireClient()).from("duel_rooms").update({ guest_id: guestId }).eq("code", code).is("guest_id", null).neq("host_id", guestId).select().maybeSingle<RoomRow>();
     if (error) throw explain(error);
     if (!data) throw new MultiplayerError("Room not found, already full, or you are its host.");
     return room = mapRoom(data);
@@ -250,7 +257,7 @@ export const multiplayer: MultiplayerService = {
     try {
       const id = await userId();
       if (!departingRoom) return;
-      const supabase = requireClient();
+      const supabase = await requireClient();
       if (departingRoom.hostId === id) {
         const { error } = await supabase.from("duel_rooms").delete().eq("code", departingRoom.code);
         if (error) throw explain(error);
@@ -283,32 +290,31 @@ export const multiplayer: MultiplayerService = {
 
   async requestQuickMatch(mode) {
     await userId();
-    const { data, error } = await requireClient().rpc("request_quick_match", { p_mode: mode }).maybeSingle<RoomRow>();
+    const { data, error } = await (await requireClient()).rpc("request_quick_match", { p_mode: mode }).maybeSingle<RoomRow>();
     if (error) throw explain(error);
     return data ? room = mapRoom(data) : null;
   },
 
   async restoreQuickMatch() {
     const id = await userId();
-    const { data, error } = await requireClient().from("quick_match_queue").select().eq("user_id", id).maybeSingle<QuickMatchQueueRow>();
+    const { data, error } = await (await requireClient()).from("quick_match_queue").select().eq("user_id", id).maybeSingle<QuickMatchQueueRow>();
     if (error) throw explain(error);
     if (!data) return null;
     const entry = mapQueueEntry(data);
     if (!entry.roomCode) return { mode: entry.mode, room: null };
-    const { data: roomRow, error: roomError } = await requireClient().from("duel_rooms").select().eq("code", entry.roomCode).maybeSingle<RoomRow>();
+    const { data: roomRow, error: roomError } = await (await requireClient()).from("duel_rooms").select().eq("code", entry.roomCode).maybeSingle<RoomRow>();
     if (roomError) throw explain(roomError);
     return { mode: entry.mode, room: roomRow ? room = mapRoom(roomRow) : null };
   },
 
   async cancelQuickMatch() {
     await userId();
-    const { data, error } = await requireClient().rpc("cancel_quick_match").maybeSingle<RoomRow>();
+    const { data, error } = await (await requireClient()).rpc("cancel_quick_match").maybeSingle<RoomRow>();
     if (error) throw explain(error);
     return data ? room = mapRoom(data) : null;
   },
 
   subscribeToQuickMatch(onMatch, onError) {
-    if (!client) return () => undefined;
     quickMatchChannel?.unsubscribe();
     let active = true;
     let pollTimer: number | undefined;
@@ -327,7 +333,7 @@ export const multiplayer: MultiplayerService = {
         if (active) pollTimer = window.setTimeout(checkForMatch, 2_500);
       }
     };
-    void userId().then(id => {
+    void Promise.all([userId(), requireClient()]).then(([id, client]) => {
       if (!active) return;
       ownChannel = client.channel(`quick-match-${id}`).on("postgres_changes", { event: "*", schema: "public", table: "quick_match_queue", filter: `user_id=eq.${id}` }, async payload => {
         if (!active) return;
@@ -368,7 +374,7 @@ export const multiplayer: MultiplayerService = {
     const id = await userId();
     if (!room || (room.hostId !== id && room.guestId !== id)) throw new MultiplayerError("You are not seated in this room.");
     // Read immediately before writing so a received opponent action is retained.
-    const { data, error } = await requireClient().from("duel_rooms").select().eq("code", room.code).single<RoomRow>();
+    const { data, error } = await (await requireClient()).from("duel_rooms").select().eq("code", room.code).single<RoomRow>();
     if (error) throw explain(error);
     room = mapRoom(data);
     const current = room.roundState.round;
@@ -385,7 +391,7 @@ export const multiplayer: MultiplayerService = {
   async resolveRound(roundId, allowSingleReaction = false) {
     const id = await userId();
     if (!room || room.hostId !== id) throw new MultiplayerError("Only the host can resolve a round.");
-    const { data, error } = await requireClient().from("duel_rooms").select().eq("code", room.code).single<RoomRow>();
+    const { data, error } = await (await requireClient()).from("duel_rooms").select().eq("code", room.code).single<RoomRow>();
     if (error) throw explain(error);
     room = mapRoom(data);
     const current = room.roundState.round;
