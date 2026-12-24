@@ -259,3 +259,8 @@ GitHub Actions in `.github/workflows/build.yml` installs and builds both the bro
 - `src/style.css` - v3.1 frontier visual system, responsive game surfaces, and mobile-safe target styling
 - `src/services/authority.ts` - optional authenticated TURN ticket and credential contract
 - `server/` - separately deployable HTTP/WebSocket and TURN credential foundation; not a production ranked system
+
+## License
+
+[MIT](LICENSE). In short: free to use, change and fork, without any warranty, and at your own risk.
+See the [disclaimer](DISCLAIMER.md).
