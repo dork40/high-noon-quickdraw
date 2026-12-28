@@ -39,8 +39,26 @@ function readBroadcast(message) {
 
 // One room and one queue, shared by the players opened here.
 export function createTown({ browser, url }) {
-  const town = { errors: [], queue: new Map(), queueFails: false, openPlayer };
-  let room, listeners = [];
+  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, openPlayer };
+  let room, listeners = [], readers = [];
+
+  // The filters on the round, such as round_state->round->winner=is.null.
+  function matches(query) {
+    return [...query].filter(([name]) => name.startsWith("round_state->")).every(([name, wanted]) => {
+      const value = name.split(/->>?/).slice(1).reduce((part, key) => part?.[key], room.round_state);
+      return wanted === "is.null" ? value === undefined : wanted === `eq.${value}`;
+    });
+  }
+  // Holds the next read of the room until the other player reads it too.
+  function readTogether() {
+    if (!town.readTogether) return;
+    return new Promise(resolve => {
+      readers.push(resolve);
+      if (readers.length < 2) return;
+      town.readTogether = false;
+      for (const release of readers.splice(0)) release();
+    });
+  }
 
   function sendRoom() {
     const columns = Object.keys(room).map(name => ({ name, type: name === "round_state" ? "jsonb" : "text" }));
@@ -86,7 +104,7 @@ export function createTown({ browser, url }) {
       const request = route.request();
       const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
       if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
-      const { pathname } = new URL(request.url());
+      const { pathname, searchParams } = new URL(request.url());
       const user = { id, aud: "authenticated", role: "authenticated", is_anonymous: true, app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() };
       const part = value => Buffer.from(JSON.stringify(value)).toString("base64url");
       const expires = Math.floor(Date.now() / 1000) + 3600;
@@ -97,8 +115,10 @@ export function createTown({ browser, url }) {
       else if (pathname === "/rest/v1/duel_rooms") {
         const sent = request.postDataJSON();
         if (request.method() === "POST") room = { guest_id: null, created_at: new Date().toISOString(), ...sent, code: "ABC234" };
-        if (request.method() === "PATCH") { room = { ...room, ...sent }; sendRoom(); }
-        json = room;
+        const found = request.method() !== "PATCH" || matches(searchParams);
+        if (request.method() === "PATCH" && found) { room = { ...room, ...sent }; sendRoom(); }
+        json = request.headers().accept?.includes("pgrst.object") ? room : found ? [room] : [];
+        if (request.method() === "GET") await readTogether();
       }
       else if (pathname === "/rest/v1/rpc/request_quick_match") {
         town.queue.set(id, { user_id: id, mode: request.postDataJSON().p_mode, room_code: null, created_at: new Date().toISOString(), matched_at: null });
