@@ -67,7 +67,7 @@ nav #sound-toggle { padding:6px 9px; border:1px solid var(--line); color:var(--p
 nav #sound-toggle::after { display:none; }
 nav #sound-toggle:hover { border-color:var(--gold); color:var(--gold); }
 button { transition:border-color .16s ease,background-color .16s ease,color .16s ease,transform .16s ease,box-shadow .16s ease; }
-button:focus-visible,input:focus-visible,select:focus-visible,.trail-canvas:focus-visible { outline:3px solid var(--gold-pale); outline-offset:3px; box-shadow:0 0 0 6px rgba(255,201,92,.2); }
+button:focus-visible,input:focus-visible,select:focus-visible,.trail-canvas:focus-visible,.bottle-range:focus-visible { outline:3px solid var(--gold-pale); outline-offset:3px; box-shadow:0 0 0 6px rgba(255,201,92,.2); }
 button:disabled { filter:saturate(.55); }
 .primary,.outline { min-height:48px; border-radius:2px; box-shadow:0 3px 0 rgba(0,0,0,.24); }
 .primary { background:linear-gradient(135deg,var(--gold-pale),var(--gold)); font-weight:600; }
