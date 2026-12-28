@@ -217,7 +217,7 @@ function bottleShotView(seed: number, startAt: number | undefined, endAt: number
   const seriesControl = title.startsWith("LIVE") && multiplayerRoom?.mode === "showdown-series" && result ? multiplayerRoom.roundState.round?.winner === "tie" ? " Tie round: the host retains control for the replay." : canStartMultiplayerRound() ? " You won the prior round, so you control the next round." : " The prior-round winner controls the next round." : "";
   const prompt = result ? `You scored ${score}; ${opponentScore === undefined ? "Ash" : "your rival"} scored ${opponentScore ?? 0}.${seriesControl}` : waiting ? "Get set. The shared bottle run starts together." : ended ? (submitted ? "Score sent. Waiting for the host to settle the round." : "Time is up. Sending your score.") : "Shoot green and blue bottles for +10. Red bottles and empty-range shots cost 10. Each bottle breaks after one hit.";
   const bottleButtons = bottles.filter(target => !bottleHitIds.has(target.id)).map(target => `<button class="bottle bottle-${target.kind}" data-bottle-id="${target.id}" style="left:${target.x}%;top:${target.y}%" aria-label="Shoot ${target.kind} bottle">${target.kind === "red" ? "-10" : "+10"}</button>`).join("");
-  return layout(`<section class="bottle-game"><div class="bottle-heading"><p class="eyebrow">${title}</p><h1>${result ?? (waiting ? "GET READY" : ended ? "TIME" : "BOTTLE SHOT")}</h1><p>${prompt}</p></div><div class="bottle-stats"><span><b>${seconds}</b> SEC</span><span><b>${score}</b> SCORE</span><span>GREEN / BLUE <b>+10</b></span><span>RED / MISS <b>-10</b></span></div><div class="bottle-range" aria-live="polite">${bottleButtons}</div><p class="trace-hint">${waiting ? "SIX TARGETS APPEAR ON THE BELL." : "TAP OR CLICK A BOTTLE ONCE. EMPTY-RANGE SHOTS COST 10. SIX TARGETS CHANGE EVERY 1.5 SECONDS."}</p>${startAt === undefined ? `<button id="shot-button" class="primary">START BOTTLE SHOT</button>` : result ? `<div class="duel-actions">${title.startsWith("LIVE") && canStartMultiplayerRound() ? `<button id="next-round" class="primary">NEXT ROUND</button>` : ""}${title.startsWith("LIVE") ? `<button id="leave-duel" class="outline">LEAVE ROOM</button>` : ""}</div>` : ""}${fullscreenButton()}</section><section class="scoreboard"><div><span>YOUR SCORE</span><b>${score}</b></div><div><span>${opponentScore === undefined ? "TARGET" : "RIVAL SCORE"}</span><b>${opponentScore ?? "--"}</b></div><div><span>ROUND TIME</span><b>30 SEC</b></div><div><span>MODE</span><b>BOTTLE SHOT</b></div></section>`);
+  return layout(`<section class="bottle-game"><div class="bottle-heading"><p class="eyebrow">${title}</p><h1>${result ?? (waiting ? "GET READY" : ended ? "TIME" : "BOTTLE SHOT")}</h1><p>${prompt}</p></div><div class="bottle-stats"><span><b>${seconds}</b> SEC</span><span><b>${score}</b> SCORE</span><span>GREEN / BLUE <b>+10</b></span><span>RED / MISS <b>-10</b></span></div><div class="bottle-range" tabindex="-1" aria-live="polite">${bottleButtons}</div><p class="trace-hint">${waiting ? "SIX TARGETS APPEAR ON THE BELL." : "TAP OR CLICK A BOTTLE ONCE. EMPTY-RANGE SHOTS COST 10. SIX TARGETS CHANGE EVERY 1.5 SECONDS."}</p>${startAt === undefined ? `<button id="shot-button" class="primary">START BOTTLE SHOT</button>` : result ? `<div class="duel-actions">${title.startsWith("LIVE") && canStartMultiplayerRound() ? `<button id="next-round" class="primary">NEXT ROUND</button>` : ""}${title.startsWith("LIVE") ? `<button id="leave-duel" class="outline">LEAVE ROOM</button>` : ""}</div>` : ""}${fullscreenButton()}</section><section class="scoreboard"><div><span>YOUR SCORE</span><b>${score}</b></div><div><span>${opponentScore === undefined ? "TARGET" : "RIVAL SCORE"}</span><b>${opponentScore ?? "--"}</b></div><div><span>ROUND TIME</span><b>30 SEC</b></div><div><span>MODE</span><b>BOTTLE SHOT</b></div></section>`);
 }
 
 function gameView() {
@@ -355,7 +355,24 @@ let pointerHeld = false;
 document.addEventListener("pointerdown", () => { pointerHeld = true; }, true);
 for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, () => { pointerHeld = false; }, true);
 window.addEventListener("blur", () => { pointerHeld = false; });
-function renderCountdown() { if (!pointerHeld) render(); }
+function renderCountdown() { if (!pointerHeld) renderKeepingFocus(); }
+
+// A redraw also drops the keyboard focus, so put it back on the same button. A bottle that is gone
+// hands it to the next one, and an empty range keeps it until new bottles are up.
+function renderKeepingFocus() {
+  const focused = root.querySelector<HTMLElement>("button:focus-visible, .bottle-range:focus-visible");
+  if (!focused) { render(); return; }
+  const { bottleId, rpsChoice, page: target } = focused.dataset;
+  const inRange = focused.closest(".bottle-range") !== null;
+  const selector = focused.id ? `#${focused.id}` : rpsChoice ? `[data-rps-choice="${rpsChoice}"]` : target ? `[data-page="${target}"]` : "[data-bottle-id]";
+  const place = Math.max(0, [...root.querySelectorAll(selector)].indexOf(focused));
+  render();
+  const buttons = [...root.querySelectorAll<HTMLElement>(selector)];
+  const next = inRange
+    ? buttons.find(button => button.dataset.bottleId === bottleId) ?? buttons[place] ?? buttons[buttons.length - 1] ?? root.querySelector<HTMLElement>(".bottle-range")
+    : buttons[place];
+  next?.focus({ preventScroll: true });
+}
 
 function render() {
   const typedWord = root.querySelector<HTMLInputElement>("#word-input")?.value;
@@ -798,7 +815,7 @@ function shootBottle(id: number) {
   if (live) multiplayer.sendLiveAction({ roundId: multiplayerRoom!.roundState.round!.id, reactionMs: 0, falseStart: false, payload: { score: bottleScoreTotal } });
   playSound(target.kind === "red" ? "negative" : "bottle");
   if (!live && round.mode === "bottle-shot") round = { ...round, playerScore: bottleScoreTotal };
-  render();
+  renderKeepingFocus();
 }
 
 function shootBottleMiss() {
@@ -810,7 +827,7 @@ function shootBottleMiss() {
   if (live) multiplayer.sendLiveAction({ roundId: multiplayerRoom!.roundState.round!.id, reactionMs: 0, falseStart: false, payload: { score: bottleScoreTotal } });
   playSound("negative");
   if (!live && round.mode === "bottle-shot") round = { ...round, playerScore: bottleScoreTotal };
-  render();
+  renderKeepingFocus();
 }
 
 async function submitBottleScore() {
@@ -995,7 +1012,10 @@ function finish(result: DuelResult) {
 
 document.addEventListener("keydown", event => {
   if (event.code !== "Space" || event.repeat || page !== "game" || document.activeElement?.tagName === "INPUT") return;
-  event.preventDefault(); takeAction();
+  event.preventDefault();
+  // Space chooses a focused sign or bottle now, not on release: a redraw may come in between.
+  const choice = document.activeElement?.closest<HTMLButtonElement>("[data-rps-choice], [data-bottle-id]");
+  if (choice) choice.click(); else takeAction();
 });
 mobileViewport.addEventListener("change", () => { if (page === "game") render(); });
 document.addEventListener("fullscreenchange", updateFullscreenToggle);
