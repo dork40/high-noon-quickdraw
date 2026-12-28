@@ -338,6 +338,14 @@ function resultPanel() {
   return `<section class="result-panel" data-outcome="${outcome}"><p class="eyebrow">ROUND REPORT · ${modeName}</p><h2>${announcement}</h2><p>${shared ? (outcome === "tie" ? "Neither side takes this round." : outcome === "win" ? "You take the round." : "Your rival takes the round.") : result?.message}</p><div class="result-metrics"><span>YOU <b>${mineScore === undefined ? "--" : `${mineScore}${typeof mineScore === "number" && (round.mode === "original-quick-draw" || round.mode === "word-duel" || round.mode === "ghost-challenge") ? " MS" : ""}`}</b></span><span>RIVAL <b>${rivalScore === undefined ? "--" : rivalScore}</b></span><span>STREAK <b>${profile.winStreak}</b></span><span>PROFILE <b>${profile.title}</b></span></div><div class="duel-actions">${next}${returnAction}</div></section>`;
 }
 
+// A redraw replaces the button under the pointer, and the browser drops a click whose button is gone
+// before it is released. The countdowns wait for the release.
+let pointerHeld = false;
+document.addEventListener("pointerdown", () => { pointerHeld = true; }, true);
+for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, () => { pointerHeld = false; }, true);
+window.addEventListener("blur", () => { pointerHeld = false; });
+function renderCountdown() { if (!pointerHeld) render(); }
+
 function render() {
   root.innerHTML = page === "home" ? homeView() : page === "mode-select" ? modeSelectView() : page === "game" ? gameView() : page === "multiplayer" ? multiplayerView() : page === "profile" ? profileView() : howToView();
   if (page === "game" && (mode === "showdown-series" || multiplayerRoom?.mode === "showdown-series")) {
@@ -572,7 +580,7 @@ function startQuickMatch() {
       multiplayerUserId = await multiplayer.authenticate();
       quickMatchStatus = "searching"; quickMatchStartedAt = Date.now(); quickMatchNotice = "";
       window.clearInterval(quickMatchTimer);
-      quickMatchTimer = window.setInterval(() => { if (page === "multiplayer" && quickMatchStatus === "searching") render(); }, 1_000);
+      quickMatchTimer = window.setInterval(() => { if (page === "multiplayer" && quickMatchStatus === "searching") renderCountdown(); }, 1_000);
       stopQuickMatchSubscription?.();
       stopQuickMatchSubscription = multiplayer.subscribeToQuickMatch(nextRoom => { acceptQuickMatch(nextRoom); if (page === "multiplayer") render(); }, message => { quickMatchStatus = "error"; quickMatchNotice = message; if (page === "multiplayer") render(); });
       const nextRoom = await multiplayer.requestQuickMatch(quickMatchMode);
@@ -651,7 +659,7 @@ function syncMultiplayerRound(shared: MultiplayerRound) {
         if (!mine) void sendRpsChoice("rock");
         return;
       }
-      if (page === "game") render();
+      if (page === "game") renderCountdown();
       drawTimer = window.setTimeout(refresh, 250);
     };
     refresh();
@@ -660,7 +668,7 @@ function syncMultiplayerRound(shared: MultiplayerRound) {
   if ((shared.gameMode ?? multiplayerRoom?.mode) === "bottle-shot" && shared.endAt) {
     if (bottleRoundId !== shared.id) { bottleRoundId = shared.id; bottleScoreTotal = 0; bottleHitIds = new Set(); }
     const refresh = () => {
-      if (page === "game" && !shared.winner) render();
+      if (page === "game" && !shared.winner) renderCountdown();
       if (Date.now() >= Date.parse(shared.endAt!)) { void submitBottleScore(); return; }
       drawTimer = window.setTimeout(refresh, 250);
     };
@@ -824,7 +832,7 @@ function beginRound() {
     const refresh = () => {
       if (round.mode !== "rock-paper-scissors" || round.phase !== "choosing") return;
       if (Date.now() >= decisionEndsAt) { chooseRps("rock"); return; }
-      render(); drawTimer = window.setTimeout(refresh, 250);
+      renderCountdown(); drawTimer = window.setTimeout(refresh, 250);
     };
     render(); drawTimer = window.setTimeout(refresh, 250); return;
   }
@@ -835,7 +843,7 @@ function beginRound() {
     const refresh = () => {
       if (round.mode !== "bottle-shot" || round.phase !== "playing") return;
       if (Date.now() >= round.endAt!) { finishBottleRound(); return; }
-      render(); drawTimer = window.setTimeout(refresh, 250);
+      renderCountdown(); drawTimer = window.setTimeout(refresh, 250);
     };
     render(); drawTimer = window.setTimeout(refresh, 250);
     return;
@@ -872,7 +880,7 @@ function startSeriesRound() {
   seriesRevealEndsAt = Date.now() + 3_000;
   const reveal = () => {
     if (seriesPresentation !== "reveal" || !seriesRevealEndsAt) return;
-    if (Date.now() < seriesRevealEndsAt) { render(); drawTimer = window.setTimeout(reveal, 250); return; }
+    if (Date.now() < seriesRevealEndsAt) { renderCountdown(); drawTimer = window.setTimeout(reveal, 250); return; }
     seriesPresentation = undefined;
     seriesRevealEndsAt = undefined;
     beginRound();
