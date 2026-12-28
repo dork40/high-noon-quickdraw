@@ -231,6 +231,26 @@ async function updateRoom(values: Partial<RoomRow>) {
   return room;
 }
 
+// READY UP and the names are part of the state that every write replaces. So a change only counts
+// while the state is as it was read; otherwise it is read again, with what the rival has written.
+async function changeRoom(change: (room: Room) => Partial<RoomRow> | null) {
+  if (!room) throw new MultiplayerError("Create or join a room first.");
+  const { code } = room;
+  const supabase = await requireClient();
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const { data, error } = await supabase.from("duel_rooms").select().eq("code", code).single<RoomRow>();
+    if (error) throw explain(error);
+    const current = mapRoom(data);
+    const values = change(current);
+    if (!values) return room = current;
+    const { data: written, error: writeError } = await supabase.from("duel_rooms").update(values).eq("code", code)
+      .eq("round_state", JSON.stringify(data.round_state)).select().returns<RoomRow[]>();
+    if (writeError) throw explain(writeError);
+    if (written[0]) return room = mapRoom(written[0]);
+  }
+  throw new MultiplayerError("Unable to update the room. Please try again.");
+}
+
 // The host deals, except in a Showdown Series: there the winner of the last round does.
 export function roundControllerId(room: Room) {
   const prior = room.roundState.round;
@@ -265,17 +285,21 @@ export const multiplayer: MultiplayerService = {
   },
 
   async setReady(ready) {
+    const knownRound = room?.roundState.round?.id;
     const id = await userId();
     if (!room || (room.hostId !== id && room.guestId !== id)) throw new MultiplayerError("You are not seated in this room.");
-    const state = { ...room.roundState, [room.hostId === id ? "hostReady" : "guestReady"]: ready };
-    const status: RoomStatus = room.guestId && state.hostReady && state.guestReady ? "ready" : "lobby";
-    return updateRoom({ round_state: state, status });
+    return changeRoom(current => {
+      // The round began before the button was pressed, so it is too late to change anything.
+      if (current.status === "playing" && current.roundState.round?.id !== knownRound) return null;
+      const state = { ...current.roundState, [current.hostId === id ? "hostReady" : "guestReady"]: ready };
+      return { round_state: state, status: current.guestId && state.hostReady && state.guestReady ? "ready" : "lobby" };
+    });
   },
   async setDisplayName(name) {
     const id = await userId();
     if (!room || (room.hostId !== id && room.guestId !== id)) throw new MultiplayerError("You are not seated in this room.");
     const cleanName = name.trim().replace(/\s+/g, " ").slice(0, 24) || "Unnamed Drifter";
-    return updateRoom({ round_state: { ...room.roundState, [room.hostId === id ? "hostName" : "guestName"]: cleanName } });
+    return changeRoom(current => ({ round_state: { ...current.roundState, [current.hostId === id ? "hostName" : "guestName"]: cleanName } }));
   },
 
   async leaveRoom() {

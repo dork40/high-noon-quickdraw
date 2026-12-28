@@ -4,6 +4,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { chromium } from "playwright-core";
 import { build, preview } from "vite";
 
@@ -39,11 +40,13 @@ function readBroadcast(message) {
 
 // One room and one queue, shared by the players opened here.
 export function createTown({ browser, url }) {
-  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, openPlayer };
-  let room, listeners = [], readers = [];
+  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, openPlayer };
+  let room, listeners = [], readers = [], writers = [], held;
 
-  // The filters on the round, such as round_state->round->winner=is.null.
+  // The filters on the round, such as round_state->round->winner=is.null, or on the whole state.
   function matches(query) {
+    const state = query.get("round_state");
+    if (state && !isDeepStrictEqual(JSON.parse(state.replace(/^eq\./, "")), room.round_state)) return false;
     return [...query].filter(([name]) => name.startsWith("round_state->")).every(([name, wanted]) => {
       const value = name.split(/->>?/).slice(1).reduce((part, key) => part?.[key], room.round_state);
       return wanted === "is.null" ? value === undefined : wanted === `eq.${value}`;
@@ -58,6 +61,30 @@ export function createTown({ browser, url }) {
       town.readTogether = false;
       for (const release of readers.splice(0)) release();
     });
+  }
+
+  // Holds the next change of the room until the other player sends one too.
+  function writeTogether() {
+    if (!town.writeTogether) return;
+    return new Promise(resolve => {
+      writers.push(resolve);
+      if (writers.length < 2) return;
+      town.writeTogether = false;
+      for (const release of writers.splice(0)) release();
+    });
+  }
+
+  // Keeps the next change by this player on its way until the returned function is called.
+  function holdWrite(id) {
+    let release;
+    held = { id, wait: new Promise(resolve => { release = resolve; }) };
+    return release;
+  }
+  function delivery(id) {
+    if (held?.id !== id) return;
+    const { wait } = held;
+    held = undefined;
+    return wait;
   }
 
   function sendRoom() {
@@ -114,6 +141,7 @@ export function createTown({ browser, url }) {
       else if (pathname === "/auth/v1/user") json = user;
       else if (pathname === "/rest/v1/duel_rooms") {
         const sent = request.postDataJSON();
+        if (request.method() === "PATCH") { await writeTogether(); if (!sent.guest_id) await delivery(id); }
         if (request.method() === "POST") room = { guest_id: null, created_at: new Date().toISOString(), ...sent, code: "ABC234" };
         const found = request.method() !== "PATCH" || matches(searchParams);
         if (request.method() === "PATCH" && found) { room = { ...room, ...sent }; sendRoom(); }
