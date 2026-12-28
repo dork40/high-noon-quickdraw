@@ -17,7 +17,7 @@ export async function startGame() {
   const outDir = await fs.mkdtemp(path.join(os.tmpdir(), "high-noon-"));
   await build({ root, logLevel: "error", build: { outDir, emptyOutDir: true } });
   const server = await preview({ root, logLevel: "error", build: { outDir }, preview: { port: 0, host: "127.0.0.1" } });
-  const browser = await chromium.launch({ channel: "chrome", args: ["--mute-audio"] });
+  const browser = await chromium.launch({ channel: "chrome", args: ["--mute-audio", "--disable-features=WebRtcHideLocalIpsWithMdns", "--allow-loopback-in-peer-connection"] });
   return {
     browser,
     url: server.resolvedUrls.local[0],
@@ -27,6 +27,14 @@ export async function startGame() {
       await fs.rm(outDir, { recursive: true, force: true });
     },
   };
+}
+
+// The Supabase client packs a broadcast: seven bytes (the kind, five lengths, the
+// encoding), then the texts with these lengths, then the payload as JSON.
+function readBroadcast(message) {
+  let place = 7;
+  const [joinRef, ref, topic, event] = [...message.subarray(1, 6)].map(length => message.toString("utf8", place, place += length));
+  return [joinRef, ref, topic, "broadcast", { type: "broadcast", event, payload: JSON.parse(message.toString("utf8", place)) }];
 }
 
 // One room and one queue, shared by the players opened here.
@@ -41,18 +49,31 @@ export function createTown({ browser, url }) {
     }]));
   }
 
-  async function openPlayer(id) {
+  // direct: with the direct connection between the browsers, but without a server outside.
+  // clockAhead: how many milliseconds the clock of this player is ahead.
+  async function openPlayer(id, { direct = false, clockAhead = 0 } = {}) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await context.newPage();
     page.on("pageerror", error => town.errors.push(error.message));
-    await page.addInitScript(() => {
-      delete window.RTCPeerConnection;
+    await page.addInitScript(({ direct, clockAhead }) => {
+      if (direct) {
+        const Connection = window.RTCPeerConnection;
+        window.RTCPeerConnection = class extends Connection { constructor() { super({ iceServers: [] }); } };
+      } else delete window.RTCPeerConnection;
+      const RealDate = Date;
+      window.Date = class extends RealDate {
+        constructor(...values) { if (values.length) super(...values); else super(RealDate.now() + clockAhead); }
+        static now() { return RealDate.now() + clockAhead; }
+      };
       // Decides the drawn test: the number is its place in the series deck.
       window.nextTest = 0;
       Math.random = () => window.nextTest / 5 + 0.01;
-    });
+    }, { direct, clockAhead });
     await page.routeWebSocket(/test\.supabase\.co/, socket => socket.onMessage(message => {
-      const [joinRef, ref, topic, event, payload] = JSON.parse(message);
+      const [joinRef, ref, topic, event, payload] = typeof message === "string" ? JSON.parse(message) : readBroadcast(message);
+      if (event === "broadcast") {
+        for (const listener of listeners) if (listener.socket !== socket && listener.topic === topic) listener.socket.send(JSON.stringify([null, null, topic, event, payload]));
+      }
       let response = {};
       if (event === "phx_join") {
         response = { postgres_changes: payload.config.postgres_changes.map((change, index) => ({ id: index + 1, ...change })) };

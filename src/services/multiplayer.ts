@@ -55,6 +55,8 @@ let channel: RealtimeChannel | null = null;
 let quickMatchChannel: RealtimeChannel | null = null;
 let localUserId: string | null = null;
 let peer: RTCPeerConnection | null = null;
+// Names the current attempt to connect, so that late answers to an earlier one are ignored.
+let link = "";
 let dataChannel: RTCDataChannel | null = null;
 let transport: "connecting" | "connected" | "fallback" | "unavailable" = typeof RTCPeerConnection === "undefined" ? "unavailable" : "fallback";
 let liveListener: ((event: { roundId: string }) => void) | undefined;
@@ -66,6 +68,7 @@ let clockPingTimer: number | undefined;
 function closePeer() {
   dataChannel?.close(); dataChannel = null;
   peer?.close(); peer = null;
+  link = "";
   peerActions.clear();
   window.clearTimeout(clockPingTimer);
   clockPingTimer = undefined;
@@ -80,8 +83,8 @@ function attachDataChannel(next: RTCDataChannel) {
     transport = "connected";
     if (room && localUserId === room.guestId) sendClockPing(0);
   };
-  next.onclose = () => { if (transport === "connected") transport = "fallback"; };
-  next.onerror = () => { transport = "fallback"; };
+  next.onclose = () => { if (dataChannel === next && transport === "connected") transport = "fallback"; };
+  next.onerror = () => { if (dataChannel === next) transport = "fallback"; };
   next.onmessage = event => {
     try {
       const message = JSON.parse(event.data) as { type: string; event?: { roundId: string; reactionMs: number; falseStart: boolean; payload?: MultiplayerRound["hostAction"] }; pingId?: string; sentAt?: number; hostNow?: number };
@@ -124,34 +127,50 @@ function sendClockPing(attempt: number) {
   if (attempt < 4) clockPingTimer = window.setTimeout(() => sendClockPing(attempt + 1), 100);
 }
 
+type Signal = { type?: string; link?: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit };
+
 async function sendSignal(payload: Record<string, unknown>) {
   if (channel) await channel.send({ type: "broadcast", event: "webrtc", payload });
 }
 
-async function ensurePeer(initiator: boolean) {
-  if (!room?.guestId || peer || typeof RTCPeerConnection === "undefined") return;
+async function ensurePeer(initiator: boolean, attempt: string = crypto.randomUUID()) {
+  if (!room?.guestId || link || typeof RTCPeerConnection === "undefined") return;
+  link = attempt;
   transport = "connecting";
   const turn = await fetchTurnCredentials();
+  if (link !== attempt) return;
   // TURN credentials are optional and short-lived; public STUN preserves casual fallback.
   peer = new RTCPeerConnection({ iceServers: [...(turn?.iceServers ?? []), { urls: "stun:stun.l.google.com:19302" }] });
-  peer.onicecandidate = event => { if (event.candidate) void sendSignal({ type: "ice", candidate: event.candidate.toJSON() }); };
-  peer.onconnectionstatechange = () => { if (!peer || ["failed", "disconnected", "closed"].includes(peer.connectionState)) transport = "fallback"; };
+  peer.onicecandidate = event => { if (event.candidate) void sendSignal({ type: "ice", link: attempt, candidate: event.candidate.toJSON() }); };
+  peer.onconnectionstatechange = () => { if (link === attempt && peer && ["failed", "disconnected", "closed"].includes(peer.connectionState)) transport = "fallback"; };
   peer.ondatachannel = event => attachDataChannel(event.channel);
   if (initiator) {
     attachDataChannel(peer.createDataChannel("high-noon-actions", { ordered: true }));
-    const offer = await peer.createOffer(); await peer.setLocalDescription(offer);
-    await sendSignal({ type: "offer", sdp: offer });
+    const offer = await peer.createOffer();
+    if (link !== attempt) return;
+    await peer.setLocalDescription(offer);
+    await sendSignal({ type: "offer", link: attempt, sdp: offer });
   }
 }
 
-async function handleSignal(payload: { type?: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit }) {
+async function handleSignal(payload: Signal) {
   if (!room || !payload.type || typeof RTCPeerConnection === "undefined") return;
-  const id = await userId();
-  const initiator = room.hostId === id;
-  if (payload.type === "offer" && !initiator && payload.sdp) {
-    await ensurePeer(false); if (!peer) return;
-    await peer.setRemoteDescription(payload.sdp); const answer = await peer.createAnswer(); await peer.setLocalDescription(answer); await sendSignal({ type: "answer", sdp: answer });
-  } else if (payload.type === "answer" && initiator && payload.sdp && peer) await peer.setRemoteDescription(payload.sdp);
+  // Asking the server for the id here would let a candidate overtake its offer.
+  const initiator = room.hostId === (localUserId ?? await userId());
+  if (payload.type === "hello" && initiator) {
+    // The guest listens only now and has missed any earlier offer.
+    closePeer();
+    await ensurePeer(true);
+  } else if (payload.type === "offer" && !initiator && payload.sdp) {
+    closePeer();
+    const attempt = payload.link ?? crypto.randomUUID();
+    await ensurePeer(false, attempt); if (!peer || link !== attempt) return;
+    const current = peer;
+    await current.setRemoteDescription(payload.sdp); const answer = await current.createAnswer();
+    if (link !== attempt) return;
+    await current.setLocalDescription(answer); await sendSignal({ type: "answer", link: attempt, sdp: answer });
+  } else if (payload.link && payload.link !== link) return;
+  else if (payload.type === "answer" && initiator && payload.sdp && peer) await peer.setRemoteDescription(payload.sdp);
   else if (payload.type === "ice" && payload.candidate && peer) await peer.addIceCandidate(payload.candidate).catch(() => undefined);
 }
 
@@ -282,14 +301,18 @@ export const multiplayer: MultiplayerService = {
     if (!room || !client) return () => undefined;
     channel?.unsubscribe();
     const code = room.code;
-    channel = client.channel(`duel-room-${code}`).on("broadcast", { event: "webrtc" }, payload => { void handleSignal(payload.payload as { type?: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit }); }).on("postgres_changes", { event: "*", schema: "public", table: "duel_rooms", filter: `code=eq.${code}` }, payload => {
+    channel = client.channel(`duel-room-${code}`).on("broadcast", { event: "webrtc" }, payload => { void handleSignal(payload.payload as Signal); }).on("postgres_changes", { event: "*", schema: "public", table: "duel_rooms", filter: `code=eq.${code}` }, payload => {
       if (payload.eventType === "DELETE") { room = null; onRoom(null); return; }
        room = mapRoom(payload.new as RoomRow);
        onRoom(room);
        void userId().then(id => { if (room?.guestId && room.hostId === id) void ensurePeer(true); });
     }).subscribe(status => {
       if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") onError("Realtime connection failed. Confirm Realtime is enabled for public.duel_rooms.");
-      if (status === "SUBSCRIBED") void userId().then(id => { if (room?.guestId && room.hostId === id) window.setTimeout(() => { void ensurePeer(true); }, 300); });
+      if (status === "SUBSCRIBED") void userId().then(id => {
+        if (room?.guestId && room.hostId === id) window.setTimeout(() => { void ensurePeer(true); }, 300);
+        // The host offers a direct connection as soon as the room is full, which is before the guest can hear it.
+        if (room?.guestId === id && transport !== "connected") void sendSignal({ type: "hello" });
+      });
     });
     return () => { channel?.unsubscribe(); channel = null; closePeer(); };
   },
