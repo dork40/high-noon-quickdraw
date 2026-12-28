@@ -307,6 +307,16 @@ function modeOptions(selected: MultiplayerGameMode) {
   return `<option value="original-quick-draw" ${selected === "original-quick-draw" ? "selected" : ""}>QUICK DRAW</option><option value="word-duel" ${selected === "word-duel" ? "selected" : ""}>WORD DUEL</option><option value="trail-trace" ${selected === "trail-trace" ? "selected" : ""}>TRAIL TRACE</option><option value="bottle-shot" ${selected === "bottle-shot" ? "selected" : ""}>BOTTLE SHOT</option><option value="rock-paper-scissors" ${selected === "rock-paper-scissors" ? "selected" : ""}>ROCK PAPER SCISSORS</option><option value="showdown-series" ${selected === "showdown-series" ? "selected" : ""}>SHOWDOWN SERIES</option>`;
 }
 
+function searchTime() {
+  const seconds = quickMatchStartedAt ? Math.floor((Date.now() - quickMatchStartedAt) / 1000) : 0;
+  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+}
+// Only the clock changes every second. A redraw would close an open list and interrupt typing below it.
+function updateSearchTime() {
+  const time = root.querySelector("#search-time");
+  if (time) time.textContent = searchTime();
+}
+
 function multiplayerView() {
   if (!multiplayer.isConfigured()) return layout(`<section class="page-header"><p class="eyebrow">TWO GUNSLINGERS. ONE STREET.</p><h1>Multiplayer</h1><p>Invite a friend to a live lobby, then ready up for the next duel.</p></section><section class="lobby"><div class="lobby-error" role="alert">SUPABASE CONFIGURATION REQUIRED</div><p>Add <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> to your environment, then redeploy. See <code>.env.example</code> and README.md for setup.</p></section>`);
   const room = multiplayerRoom;
@@ -318,11 +328,10 @@ function multiplayerView() {
   const transportLabel = multiplayer.transportStatus() === "connected" ? "PEER LINK CONNECTED" : multiplayer.transportStatus() === "connecting" ? "PEER LINK CONNECTING" : multiplayer.transportStatus() === "unavailable" ? "PEER LINK UNAVAILABLE: DATABASE FALLBACK" : "DATABASE FALLBACK";
   const turnLabel = ({ "not-configured": "TURN OFF: NO AUTHORITY URL", "invalid-url": "TURN OFF: INVALID AUTHORITY URL", "ticket-required": "TURN OFF: AUTH TICKET REQUIRED", requesting: "TURN: REQUESTING RELAY", "relay-ready": "TURN: RELAY CREDENTIALS READY", "ticket-rejected": "TURN OFF: TICKET REJECTED", unavailable: "TURN OFF: AUTHORITY UNAVAILABLE", "invalid-response": "TURN OFF: INVALID AUTHORITY RESPONSE" } as const)[multiplayer.turnStatus()];
   const message = multiplayerNotice || (room ? (room.status === "ready" ? `Both gunslingers are ready. ${transportLabel}.` : room.guestId ? `Both players must ready up. ${transportLabel}.` : "Share this code with your opponent, then wait for them to join.") : "Create a private room or join your friend's code. Anonymous sign-in happens automatically.");
-  const searchSeconds = quickMatchStartedAt ? Math.floor((Date.now() - quickMatchStartedAt) / 1000) : 0;
   const quickMessage = quickMatchNotice || (quickMatchStatus === "searching" ? `Searching for a ${quickMatchMode.replaceAll("-", " ")} rival. Your place is held while this screen is open.` : quickMatchStatus === "matched" ? "Match found. Your duel room is ready." : "Choose a mode, then search the public Quick Game queue.");
   const roomControls = room
     ? `<div class="lobby-controls"><button class="primary" id="ready-room" ${disabled}>${ownReady ? "NOT READY" : "READY UP"}</button><button class="outline" id="leave-room" ${disabled}>LEAVE ROOM</button></div><p class="lobby-message" aria-live="polite">${message}</p>`
-    : `<div class="queue-tabs" role="tablist"><button data-queue="casual" aria-selected="${queueKind === "casual"}">CASUAL</button><button data-queue="ranked" aria-selected="${queueKind === "ranked"}">RANKED</button></div>${queueKind === "ranked" ? `<section class="ranked-notice"><p class="eyebrow">AUTHORITATIVE PLAY</p><h2>RANKED IS NOT LIVE</h2><p>Ranked requires a deployed authority service, verified player identity, and server-timed action validation. This client has no configured competitive endpoint, so it will not place or simulate ranked matches.</p><small>Authority URL: ${authority.url ? "configured, but ranked client integration is intentionally disabled" : "not configured"}.</small></section>` : `<section class="quick-match" data-searching="${quickMatchStatus === "searching"}"><div><p class="eyebrow">CASUAL QUICK GAME</p><h2>${quickMatchStatus === "searching" ? "FINDING A RIVAL" : "PICK A STREET"}</h2></div><div class="quick-match-controls"><label>DUEL MODE<select id="quick-match-mode" ${disabled || quickMatchStatus === "searching" ? "disabled" : ""}>${modeOptions(quickMatchMode)}</select></label><button class="primary" id="quick-game" ${quickMatchStatus === "searching" ? "disabled" : disabled}>${quickMatchStatus === "searching" ? "SEARCHING" : "QUICK GAME"}</button><button class="outline" id="cancel-search" ${quickMatchStatus === "idle" ? "disabled" : disabled}>CANCEL SEARCH</button></div><div class="queue-readout"><span>MODE <b>${quickMatchMode.replaceAll("-", " ").toUpperCase()}</b></span><span>SEARCH TIME <b>${String(Math.floor(searchSeconds / 60)).padStart(2, "0")}:${String(searchSeconds % 60).padStart(2, "0")}</b></span><span>LINK <b>${transportLabel.replace("PEER LINK ", "")}</b></span></div><p class="quick-match-status" data-status="${quickMatchStatus}" aria-live="polite">${quickMatchStatus.toUpperCase()} · ${quickMessage}</p></section><section class="private-room"><p class="eyebrow">PRIVATE ROOM</p><p>Keep it practical: create a code for a friend, or join theirs.</p><div class="lobby-controls"><button class="primary" id="create-room" ${disabled}>CREATE ROOM</button><label>DUEL MODE<select id="room-mode" ${disabled}>${modeOptions("original-quick-draw")}</select></label></div><div class="lobby-controls"><label>ROOM CODE<input id="room-code" maxlength="6" autocomplete="off" placeholder="ABC123" ${disabled} /></label><button class="outline" id="join-room" ${disabled}>JOIN ROOM</button></div></section><p class="lobby-message" aria-live="polite">${message}</p>`}`;
+    : `<div class="queue-tabs" role="tablist"><button data-queue="casual" aria-selected="${queueKind === "casual"}">CASUAL</button><button data-queue="ranked" aria-selected="${queueKind === "ranked"}">RANKED</button></div>${queueKind === "ranked" ? `<section class="ranked-notice"><p class="eyebrow">AUTHORITATIVE PLAY</p><h2>RANKED IS NOT LIVE</h2><p>Ranked requires a deployed authority service, verified player identity, and server-timed action validation. This client has no configured competitive endpoint, so it will not place or simulate ranked matches.</p><small>Authority URL: ${authority.url ? "configured, but ranked client integration is intentionally disabled" : "not configured"}.</small></section>` : `<section class="quick-match" data-searching="${quickMatchStatus === "searching"}"><div><p class="eyebrow">CASUAL QUICK GAME</p><h2>${quickMatchStatus === "searching" ? "FINDING A RIVAL" : "PICK A STREET"}</h2></div><div class="quick-match-controls"><label>DUEL MODE<select id="quick-match-mode" ${disabled || quickMatchStatus === "searching" ? "disabled" : ""}>${modeOptions(quickMatchMode)}</select></label><button class="primary" id="quick-game" ${quickMatchStatus === "searching" ? "disabled" : disabled}>${quickMatchStatus === "searching" ? "SEARCHING" : "QUICK GAME"}</button><button class="outline" id="cancel-search" ${quickMatchStatus === "idle" ? "disabled" : disabled}>CANCEL SEARCH</button></div><div class="queue-readout"><span>MODE <b>${quickMatchMode.replaceAll("-", " ").toUpperCase()}</b></span><span>SEARCH TIME <b id="search-time">${searchTime()}</b></span><span>LINK <b>${transportLabel.replace("PEER LINK ", "")}</b></span></div><p class="quick-match-status" data-status="${quickMatchStatus}" aria-live="polite">${quickMatchStatus.toUpperCase()} · ${quickMessage}</p></section><section class="private-room"><p class="eyebrow">PRIVATE ROOM</p><p>Keep it practical: create a code for a friend, or join theirs.</p><div class="lobby-controls"><button class="primary" id="create-room" ${disabled}>CREATE ROOM</button><label>DUEL MODE<select id="room-mode" ${disabled}>${modeOptions("original-quick-draw")}</select></label></div><div class="lobby-controls"><label>ROOM CODE<input id="room-code" maxlength="6" autocomplete="off" placeholder="ABC123" ${disabled} /></label><button class="outline" id="join-room" ${disabled}>JOIN ROOM</button></div></section><p class="lobby-message" aria-live="polite">${message}</p>`}`;
   return layout(`<section class="page-header"><p class="eyebrow">TWO GUNSLINGERS. ONE STREET.</p><h1>Multiplayer</h1><p>Casual uses peer-assisted rooms and visible fallback status. Ranked is reserved for an authoritative service.</p></section><section class="lobby"><div class="lobby-status">${room ? `ROOM ${room.code} · ${room.status.toUpperCase()}` : queueKind === "casual" ? "CASUAL LOBBY" : "RANKED"}</div><div class="connection-badge" data-transport="${multiplayer.transportStatus()}">${transportLabel}</div><div class="authority-badge" data-turn-status="${multiplayer.turnStatus()}">${turnLabel}</div><p class="authority-note">TURN is optional for Casual connectivity. Without a valid short-lived ticket, this game uses STUN and the Supabase database fallback. Ranked is not enabled.</p><div class="slots"><div><span>PLAYER ONE</span><b>${hostLabel}</b><small>${room?.roundState.hostReady ? "READY" : "WAITING"}</small></div><div><span>PLAYER TWO</span><b>${guestLabel}</b><small>${room?.roundState.guestReady ? "READY" : "WAITING"}</small></div></div>${roomControls}</section>`);
 }
 
@@ -374,7 +383,26 @@ function renderKeepingFocus() {
   next?.focus({ preventScroll: true });
 }
 
+// The private room form is filled in while searches start, fail and end, so a redraw hands it on.
+function keepRoomForm() {
+  const code = root.querySelector<HTMLInputElement>("#room-code");
+  const roomMode = root.querySelector<HTMLSelectElement>("#room-mode");
+  if (!code || !roomMode) return undefined;
+  const focusedId = [code, roomMode].find(field => field === document.activeElement)?.id;
+  const { selectionStart, selectionEnd } = code;
+  return () => {
+    const nextCode = root.querySelector<HTMLInputElement>("#room-code");
+    const nextMode = root.querySelector<HTMLSelectElement>("#room-mode");
+    if (!nextCode || !nextMode) return;
+    nextCode.value = code.value;
+    nextMode.value = roomMode.value;
+    if (focusedId) root.querySelector<HTMLElement>(`#${focusedId}`)?.focus({ preventScroll: true });
+    if (focusedId === nextCode.id) nextCode.setSelectionRange(selectionStart, selectionEnd);
+  };
+}
+
 function render() {
+  const restoreRoomForm = keepRoomForm();
   const typedWord = root.querySelector<HTMLInputElement>("#word-input")?.value;
   root.innerHTML = page === "home" ? homeView() : page === "mode-select" ? modeSelectView() : page === "game" ? gameView() : page === "multiplayer" ? multiplayerView() : page === "profile" ? profileView() : howToView();
   if (page === "game" && (mode === "showdown-series" || multiplayerRoom?.mode === "showdown-series")) {
@@ -404,6 +432,7 @@ function render() {
     root.querySelector(".rules")?.insertAdjacentHTML("beforeend", `<article class="ghost-card"><b>06</b><h2>Beat Your Best / Ghost Challenge</h2><p>Wait for <strong>DRAW!</strong>, then shoot once. Your target is your saved fastest Ghost reaction; beat it to win and set a new record. Before your first win, beat the labeled <strong>${ghostStarterTargetMs} MS STARTER TARGET</strong>, which becomes your record after success. Early shots are false starts.</p></article>`);
     root.querySelector(".rules")?.insertAdjacentHTML("beforeend", `<article class="series-card"><b>07</b><h2>Showdown Series</h2><p>First to three wins takes the street. Each round reveals one random direct duel before the bell; in multiplayer, the prior-round winner deals next, while a tie returns that control to the host.</p></article>`);
   }
+  restoreRoomForm?.();
   root.querySelectorAll<HTMLElement>("[data-page]").forEach(button => button.addEventListener("click", () => nav(button.dataset.page as Page)));
   root.querySelectorAll<HTMLElement>("[data-mode]").forEach(button => button.addEventListener("click", () => { mode = button.dataset.mode as GameMode; render(); }));
   root.querySelector("#sound-toggle")?.addEventListener("click", () => { toggleMuted(); render(); });
@@ -611,7 +640,7 @@ function startQuickMatch() {
       multiplayerUserId = await multiplayer.authenticate();
       quickMatchStatus = "searching"; quickMatchStartedAt = Date.now(); quickMatchNotice = "";
       window.clearInterval(quickMatchTimer);
-      quickMatchTimer = window.setInterval(() => { if (page === "multiplayer" && quickMatchStatus === "searching") renderCountdown(); }, 1_000);
+      quickMatchTimer = window.setInterval(() => { if (page === "multiplayer" && quickMatchStatus === "searching") updateSearchTime(); }, 1_000);
       stopQuickMatchSubscription?.();
       stopQuickMatchSubscription = multiplayer.subscribeToQuickMatch(nextRoom => { acceptQuickMatch(nextRoom); if (page === "multiplayer") render(); }, message => { quickMatchStatus = "error"; quickMatchNotice = message; if (page === "multiplayer") render(); });
       const nextRoom = await multiplayer.requestQuickMatch(quickMatchMode);
