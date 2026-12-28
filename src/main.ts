@@ -162,7 +162,7 @@ function mobileQuickDrawWait() { return mobileViewport.matches; }
 function mobileQuickDrawWaiting() {
   if (!mobileViewport.matches) return false;
   const shared = multiplayerRoom?.status === "playing" ? multiplayerRoom.roundState.round : undefined;
-  if (shared) return (shared.gameMode ?? multiplayerRoom!.mode) === "original-quick-draw" && Date.now() < Date.parse(shared.startAt);
+  if (shared) return (shared.gameMode ?? multiplayerRoom!.mode) === "original-quick-draw" && Date.now() < multiplayer.localTime(shared.startAt);
   return (round.mode === "original-quick-draw" || round.mode === "ghost-challenge") && round.phase === "waiting";
 }
 
@@ -274,19 +274,21 @@ function multiplayerGameView() {
   if (activeMode === "rock-paper-scissors") {
     const title = `${room.mode === "showdown-series" ? "SHOWDOWN SERIES" : "LIVE ROCK PAPER SCISSORS"} · ROOM ${room.code}`;
     const result = ended ? { outcome: shared.winner === "tie" ? "tie" : won ? "win" : "loss", opponentReactionMs: 0, message: shared.winner === "tie" ? "Matching signs tie; the host controls the replay." : "Rock beats Scissors, Scissors beats Paper, Paper beats Rock." } as DuelResult : undefined;
-    return rpsView(mine?.choice, opponent?.choice, result, title, [isHost ? shared.seriesHostWins ?? 0 : shared.seriesGuestWins ?? 0, isHost ? shared.seriesGuestWins ?? 0 : shared.seriesHostWins ?? 0], shared.decisionEndsAt ? Date.parse(shared.decisionEndsAt) : undefined, shared.seriesRound ?? 1, Boolean(shared.matchWinner), canStartMultiplayerRound(room), Date.parse(shared.startAt)).replace("id=\"shot-button\"", `id="next-round"`);
+    return rpsView(mine?.choice, opponent?.choice, result, title, [isHost ? shared.seriesHostWins ?? 0 : shared.seriesGuestWins ?? 0, isHost ? shared.seriesGuestWins ?? 0 : shared.seriesHostWins ?? 0], shared.decisionEndsAt ? multiplayer.localTime(shared.decisionEndsAt) : undefined, shared.seriesRound ?? 1, Boolean(shared.matchWinner), canStartMultiplayerRound(room), multiplayer.localTime(shared.startAt)).replace("id=\"shot-button\"", `id="next-round"`);
   }
   if (activeMode === "bottle-shot") {
     const mineScore = mine?.score ?? bottleScoreTotal;
-    return bottleShotView(shared.targetSeed!, Date.parse(shared.startAt), Date.parse(shared.endAt!), `LIVE BOTTLE SHOT · ROOM ${room.code}`, mineScore, opponent?.score, ended ? (shared.winner === "tie" ? "TIE" : won ? "YOU WIN" : "YOU LOSE") : undefined, Boolean(mine));
+    return bottleShotView(shared.targetSeed!, multiplayer.localTime(shared.startAt), multiplayer.localTime(shared.endAt!), `LIVE BOTTLE SHOT · ROOM ${room.code}`, mineScore, opponent?.score, ended ? (shared.winner === "tie" ? "TIE" : won ? "YOU WIN" : "YOU LOSE") : undefined, Boolean(mine));
   }
   if (activeMode === "trail-trace") {
+    // The bell draws this page once, so the page must not ask the clock again.
+    const opened = multiplayerSignal?.roundId === shared.id;
     const mineScore = mine?.score;
     const opponentScore = opponent?.score;
     const canControl = canStartMultiplayerRound(room);
-    const prompt = ended ? `You scored ${mineScore ?? 0}; your rival scored ${opponentScore ?? 0}. ${room.mode === "showdown-series" ? (shared.winner === "tie" ? "Tie round: the host retains control for the replay." : canControl ? "You won the prior round, so you control the next round." : "The prior-round winner controls the next round.") : isHost ? "Start the next round when ready." : "Wait for the host to start the next round."}` : Date.now() < Date.parse(shared.startAt) ? "Hold at the marker. The shared trail opens on the bell." : mine ? "Score submitted. Waiting for your rival's trace." : "Start at the left marker, hold your pointer on the canvas, and release after reaching the far end.";
+    const prompt = ended ? `You scored ${mineScore ?? 0}; your rival scored ${opponentScore ?? 0}. ${room.mode === "showdown-series" ? (shared.winner === "tie" ? "Tie round: the host retains control for the replay." : canControl ? "You won the prior round, so you control the next round." : "The prior-round winner controls the next round.") : isHost ? "Start the next round when ready." : "Wait for the host to start the next round."}` : !opened ? "Hold at the marker. The shared trail opens on the bell." : mine ? "Score submitted. Waiting for your rival's trace." : "Start at the left marker, hold your pointer on the canvas, and release after reaching the far end.";
     const controls = ended ? `<div class="duel-actions">${canControl ? `<button id="next-round" class="primary">NEXT ROUND</button>` : ""}<button id="leave-duel" class="outline">LEAVE ROOM</button></div>` : "";
-    return layout(`<section class="trace-game"><div class="trace-heading"><p class="eyebrow">LIVE TRAIL TRACE · ROOM ${room.code}</p><h1>${ended ? (shared.winner === "tie" ? "TIE" : won ? "YOU WIN" : "YOU LOSE") : mine ? "SCORE LOCKED" : "TRACE THE TRAIL"}</h1><p>${prompt}</p></div><canvas id="trail-canvas" class="trail-canvas" aria-label="Trace the shared winding trail" data-seed="${shared.pathSeed}" ${mine || ended || Date.now() < Date.parse(shared.startAt) ? "data-disabled=true" : ""}></canvas><p class="trace-hint">BOTH PLAYERS TRACE THIS SAME SEEDED TRAIL. HIGHEST SCORE WINS.</p>${controls}${fullscreenButton()}</section><section class="scoreboard"><div><span>YOUR SCORE</span><b>${mineScore ?? "--"}</b></div><div><span>RIVAL SCORE</span><b>${opponentScore ?? "--"}</b></div><div><span>YOUR PROGRESS</span><b>${mine?.progress ?? "--"}${mine ? "%" : ""}</b></div><div><span>YOUR ACCURACY</span><b>${mine?.accuracy ?? "--"}${mine ? "%" : ""}</b></div></section>`);
+    return layout(`<section class="trace-game"><div class="trace-heading"><p class="eyebrow">LIVE TRAIL TRACE · ROOM ${room.code}</p><h1>${ended ? (shared.winner === "tie" ? "TIE" : won ? "YOU WIN" : "YOU LOSE") : mine ? "SCORE LOCKED" : "TRACE THE TRAIL"}</h1><p>${prompt}</p></div><canvas id="trail-canvas" class="trail-canvas" aria-label="Trace the shared winding trail" data-seed="${shared.pathSeed}" ${mine || ended || !opened ? "data-disabled=true" : ""}></canvas><p class="trace-hint">BOTH PLAYERS TRACE THIS SAME SEEDED TRAIL. HIGHEST SCORE WINS.</p>${controls}${fullscreenButton()}</section><section class="scoreboard"><div><span>YOUR SCORE</span><b>${mineScore ?? "--"}</b></div><div><span>RIVAL SCORE</span><b>${opponentScore ?? "--"}</b></div><div><span>YOUR PROGRESS</span><b>${mine?.progress ?? "--"}${mine ? "%" : ""}</b></div><div><span>YOUR ACCURACY</span><b>${mine?.accuracy ?? "--"}${mine ? "%" : ""}</b></div></section>`);
   }
   const waiting = !multiplayerSignal || multiplayerSignal.roundId !== shared.id;
   const label = ended ? (shared.winner === "tie" ? "TIE" : won ? "YOU WIN" : "YOU LOSE") : waiting ? "WAIT" : activeMode === "word-duel" ? shared.word! : "DRAW!";
@@ -412,7 +414,7 @@ function render() {
     const rival = shared ? hostView ? shared.seriesGuestWins ?? 0 : shared.seriesHostWins ?? 0 : seriesOpponentWins;
     const fallbackMode: DirectGameMode | undefined = round.mode === "word-duel" || round.mode === "trail-trace" || round.mode === "bottle-shot" || round.mode === "rock-paper-scissors" ? round.mode : undefined;
     const gameMode = shared?.gameMode ?? (round.mode === "original-quick-draw" ? seriesNextMode : fallbackMode);
-    if (gameMode && !seriesPresentation && !((mine === 3 || rival === 3))) root.querySelector(".masthead")?.insertAdjacentHTML("afterend", seriesHud(gameMode, mine, rival, shared?.seriesRound ?? round.number, shared?.startAt ? Math.max(0, Math.ceil((Date.parse(shared.startAt) - Date.now()) / 1000)) : undefined, multiplayerRoom ? seriesControllerLabel(multiplayerRoom) : "ASH DEALS THE NEXT TEST"));
+    if (gameMode && !seriesPresentation && !((mine === 3 || rival === 3))) root.querySelector(".masthead")?.insertAdjacentHTML("afterend", seriesHud(gameMode, mine, rival, shared?.seriesRound ?? round.number, shared?.startAt ? Math.max(0, Math.ceil((multiplayer.localTime(shared.startAt) - Date.now()) / 1000)) : undefined, multiplayerRoom ? seriesControllerLabel(multiplayerRoom) : "ASH DEALS THE NEXT TEST"));
     root.querySelector(".scoreboard")?.insertAdjacentHTML("afterbegin", `<div><span>SHOWDOWN SERIES</span><b>${mine} - ${rival} / FIRST TO 3</b></div>`);
   }
   if (page === "game") root.querySelector(".scoreboard")?.insertAdjacentHTML("afterend", resultPanel());
@@ -679,15 +681,15 @@ async function startMultiplayerRound() {
     while (multiplayer.transportStatus() === "connecting" && Date.now() < settleUntil) await sleep(100);
     const gameMode: DirectGameMode = room.mode === "showdown-series" ? seriesModes[Math.floor(Math.random() * seriesModes.length)]! : room.mode as DirectGameMode;
     const transportPadMs = multiplayer.transportStatus() === "connected" ? 3_000 : 4_500;
-    const startAt = new Date(Date.now() + (gameMode === "trail-trace" || gameMode === "bottle-shot" || gameMode === "rock-paper-scissors" ? transportPadMs : transportPadMs + randomBetween(settings.minWaitMs, settings.maxWaitMs))).toISOString();
+    const startsAt = Date.now() + (gameMode === "trail-trace" || gameMode === "bottle-shot" || gameMode === "rock-paper-scissors" ? transportPadMs : transportPadMs + randomBetween(settings.minWaitMs, settings.maxWaitMs));
     const shared: MultiplayerRound = {
       id: crypto.randomUUID(),
-      startAt,
+      startAt: multiplayer.sharedTime(startsAt),
       ...(room.mode === "showdown-series" || gameMode === "rock-paper-scissors" ? { ...(room.mode === "showdown-series" ? { gameMode } : {}), seriesHostWins: room.roundState.round?.seriesHostWins ?? 0, seriesGuestWins: room.roundState.round?.seriesGuestWins ?? 0, seriesRound: (room.roundState.round?.seriesRound ?? 0) + 1 } : {}),
       ...(gameMode === "word-duel" ? { word: randomDuelWord() } : {}),
       ...(gameMode === "trail-trace" ? { pathSeed: crypto.getRandomValues(new Uint32Array(1))[0]! } : {}),
-       ...(gameMode === "bottle-shot" ? { targetSeed: crypto.getRandomValues(new Uint32Array(1))[0]!, endAt: new Date(Date.parse(startAt) + bottleRoundMs).toISOString() } : {}),
-      ...(gameMode === "rock-paper-scissors" ? { decisionEndsAt: new Date(Date.parse(startAt) + rpsDecisionMs).toISOString() } : {}),
+       ...(gameMode === "bottle-shot" ? { targetSeed: crypto.getRandomValues(new Uint32Array(1))[0]!, endAt: multiplayer.sharedTime(startsAt + bottleRoundMs) } : {}),
+      ...(gameMode === "rock-paper-scissors" ? { decisionEndsAt: multiplayer.sharedTime(startsAt + rpsDecisionMs) } : {}),
     };
     const nextRoom = await multiplayer.startRound(shared);
     if (session !== multiplayerSession) return;
@@ -707,7 +709,7 @@ function syncMultiplayerRound(shared: MultiplayerRound) {
   clearTimers();
   if (multiplayerSignal?.roundId !== shared.id) multiplayerSignal = undefined;
   if ((shared.gameMode ?? multiplayerRoom?.mode) === "rock-paper-scissors" && shared.decisionEndsAt) {
-    const decisionEndsAt = Date.parse(shared.decisionEndsAt);
+    const decisionEndsAt = multiplayer.localTime(shared.decisionEndsAt);
     const refresh = () => {
       const current = multiplayerRoom?.roundState.round;
       if (!current || current.id !== shared.id || current.winner) return;
@@ -726,10 +728,10 @@ function syncMultiplayerRound(shared: MultiplayerRound) {
     if (bottleRoundId !== shared.id) { bottleRoundId = shared.id; bottleScoreTotal = 0; bottleHitIds = new Set(); }
     const refresh = () => {
       if (page === "game" && !shared.winner) renderCountdown();
-      if (Date.now() >= Date.parse(shared.endAt!)) { void submitBottleScore(); return; }
+      if (Date.now() >= multiplayer.localTime(shared.endAt!)) { void submitBottleScore(); return; }
       drawTimer = window.setTimeout(refresh, 250);
     };
-    drawTimer = window.setTimeout(refresh, Math.max(0, Date.parse(shared.startAt) - Date.now()));
+    drawTimer = window.setTimeout(refresh, Math.max(0, multiplayer.localTime(shared.startAt) - Date.now()));
     return;
   }
   // Room action updates must not restart an already rendered reaction clock.
@@ -744,7 +746,7 @@ function syncMultiplayerRound(shared: MultiplayerRound) {
     playSound("signal");
   };
   // Convert the synchronized wall-clock target to this document's monotonic clock once.
-  const targetAt = performance.now() + Math.max(0, multiplayer.localStartAt(shared.startAt) - Date.now());
+  const targetAt = performance.now() + Math.max(0, multiplayer.localTime(shared.startAt) - Date.now());
   const armSignal = () => {
     const remaining = targetAt - performance.now();
     if (remaining > 20) { drawTimer = window.setTimeout(armSignal, remaining - 12); return; }
@@ -832,8 +834,8 @@ async function submitTrailScore(result: { score: number; progress: number; accur
 function shootBottle(id: number) {
   const live = multiplayerRoom?.status === "playing";
   const seed = live ? multiplayerRoom!.roundState.round!.targetSeed! : round.mode === "bottle-shot" ? round.targetSeed : 0;
-  const startAt = live ? Date.parse(multiplayerRoom!.roundState.round!.startAt) : round.mode === "bottle-shot" ? round.startAt! : 0;
-  const endAt = live ? Date.parse(multiplayerRoom!.roundState.round!.endAt!) : round.mode === "bottle-shot" ? round.endAt! : 0;
+  const startAt = live ? multiplayer.localTime(multiplayerRoom!.roundState.round!.startAt) : round.mode === "bottle-shot" ? round.startAt! : 0;
+  const endAt = live ? multiplayer.localTime(multiplayerRoom!.roundState.round!.endAt!) : round.mode === "bottle-shot" ? round.endAt! : 0;
   const activeWave = Math.floor((Date.now() - startAt) / bottleTargetMs);
   const firstActiveId = activeWave * bottlesPerWave;
   if (Date.now() < startAt || Date.now() >= endAt || id < firstActiveId || id >= firstActiveId + bottlesPerWave || bottleHitIds.has(id)) return;
@@ -849,8 +851,8 @@ function shootBottle(id: number) {
 
 function shootBottleMiss() {
   const live = multiplayerRoom?.status === "playing";
-  const startAt = live ? Date.parse(multiplayerRoom!.roundState.round!.startAt) : round.mode === "bottle-shot" ? round.startAt! : 0;
-  const endAt = live ? Date.parse(multiplayerRoom!.roundState.round!.endAt!) : round.mode === "bottle-shot" ? round.endAt! : 0;
+  const startAt = live ? multiplayer.localTime(multiplayerRoom!.roundState.round!.startAt) : round.mode === "bottle-shot" ? round.startAt! : 0;
+  const endAt = live ? multiplayer.localTime(multiplayerRoom!.roundState.round!.endAt!) : round.mode === "bottle-shot" ? round.endAt! : 0;
   if (Date.now() < startAt || Date.now() >= endAt) return;
   bottleScoreTotal += bottleMissPenalty;
   if (live) multiplayer.sendLiveAction({ roundId: multiplayerRoom!.roundState.round!.id, reactionMs: 0, falseStart: false, payload: { score: bottleScoreTotal } });
@@ -862,7 +864,7 @@ function shootBottleMiss() {
 async function submitBottleScore() {
   const room = multiplayerRoom;
   const shared = room?.roundState.round;
-  if (!room || !shared || multiplayerActionBusy || shared.winner || !shared.endAt || Date.now() < Date.parse(shared.endAt)) return;
+  if (!room || !shared || multiplayerActionBusy || shared.winner || !shared.endAt || Date.now() < multiplayer.localTime(shared.endAt)) return;
   const isHost = room.hostId === multiplayerUserId;
   if (isHost ? shared.hostAction : shared.guestAction) return;
   multiplayerActionBusy = true;
