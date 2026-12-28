@@ -43,6 +43,8 @@ let bottleHitIds = new Set<number>();
 let bottleRoundId = "";
 let seriesPlayerWins = 0;
 let seriesOpponentWins = 0;
+// Rock Paper Scissors counts its wins in the same place, so remember whose they are.
+let seriesScoreMode: GameMode | undefined;
 const seriesModes: DirectGameMode[] = ["original-quick-draw", "word-duel", "trail-trace", "bottle-shot", "rock-paper-scissors"];
 let seriesPresentation: "intro" | "reveal" | undefined;
 let seriesNextMode: DirectGameMode | undefined;
@@ -93,7 +95,16 @@ function nav(next: Page) {
     // Queue state lives on the server; returning to Multi restores an in-progress search.
   }
   page = next;
-  if (next === "game" && mode === "showdown-series" && !multiplayerRoom) {
+  const solo = multiplayerRoom?.status !== "playing";
+  if (next === "game" && solo && (mode === "showdown-series" || mode === "rock-paper-scissors")) {
+    if (seriesScoreMode !== mode || seriesPlayerWins === 3 || seriesOpponentWins === 3) {
+      seriesPlayerWins = 0;
+      seriesOpponentWins = 0;
+      round = { ...round, number: 0 };
+    }
+    seriesScoreMode = mode;
+  }
+  if (next === "game" && mode === "showdown-series" && solo) {
     seriesPresentation = "intro";
     seriesNextMode = undefined;
     seriesRevealEndsAt = undefined;
@@ -125,7 +136,7 @@ function seriesHud(gameMode: DirectGameMode, playerWins: number, rivalWins: numb
 function showdownPresentationView() {
   const reveal = seriesPresentation === "reveal" && seriesNextMode;
   const seconds = reveal && seriesRevealEndsAt ? Math.max(0, Math.ceil((seriesRevealEndsAt - Date.now()) / 1000)) : 0;
-  return layout(`<section class="series-stage" data-stage="${reveal ? "reveal" : "intro"}"><p class="eyebrow">THE FIVE-ROUND GAUNTLET</p><div class="series-stage-mark">HN</div><h1>${reveal ? seriesModeName(seriesNextMode!) : "SHOWDOWN<br>SERIES"}</h1><p>${reveal ? "The next test has been drawn from the deck. Steel yourself." : "Five frontier tests. One champion. First gunslinger to three round wins owns the street."}</p>${reveal ? `<div class="series-countdown"><b>${seconds}</b><span>ROUND ${String(seriesPlayerWins + seriesOpponentWins + 1).padStart(2, "0")} BEGINS</span></div>` : `<button id="series-begin" class="primary">DEAL THE FIRST ROUND</button>`}<div class="series-stage-score"><span>YOU <b>${seriesPlayerWins}</b></span><i>FIRST TO 3</i><span>ASH <b>${seriesOpponentWins}</b></span></div></section>`);
+  return layout(`<section class="series-stage" data-stage="${reveal ? "reveal" : "intro"}"><p class="eyebrow">THE FIVE-ROUND GAUNTLET</p><div class="series-stage-mark">HN</div><h1>${reveal ? seriesModeName(seriesNextMode!) : "SHOWDOWN<br>SERIES"}</h1><p>${reveal ? "The next test has been drawn from the deck. Steel yourself." : "Five frontier tests. One champion. First gunslinger to three round wins owns the street."}</p>${reveal ? `<div class="series-countdown"><b>${seconds}</b><span>ROUND ${String(seriesPlayerWins + seriesOpponentWins + 1).padStart(2, "0")} BEGINS</span></div>` : `<button id="series-begin" class="primary">DEAL THE ${seriesPlayerWins + seriesOpponentWins ? "NEXT" : "FIRST"} ROUND</button>`}<div class="series-stage-score"><span>YOU <b>${seriesPlayerWins}</b></span><i>FIRST TO 3</i><span>ASH <b>${seriesOpponentWins}</b></span></div></section>`);
 }
 function seriesChampionView(won: boolean, multiplayer = false, canRematch = true, playerWins = seriesPlayerWins, rivalWins = seriesOpponentWins) {
   const rival = multiplayer ? "YOUR RIVAL" : "ASH MERCER";
@@ -873,7 +884,8 @@ function beginRound() {
   }, timing.waitMs);
 }
 function startSeriesRound() {
-  if (mode !== "showdown-series") return;
+  if (mode !== "showdown-series" || seriesPresentation === "reveal") return;
+  if (seriesPlayerWins === 3 || seriesOpponentWins === 3) { rematchSeries(); return; }
   playSound("click");
   seriesNextMode = seriesModes[Math.floor(Math.random() * seriesModes.length)]!;
   seriesPresentation = "reveal";
