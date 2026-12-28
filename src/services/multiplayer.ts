@@ -64,6 +64,9 @@ let dataChannel: RTCDataChannel | null = null;
 let transport: "connecting" | "connected" | "fallback" | "unavailable" = typeof RTCPeerConnection === "undefined" ? "unavailable" : "fallback";
 let liveListener: ((event: { roundId: string }) => void) | undefined;
 const peerActions = new Map<string, { hostAction?: MultiplayerRound["hostAction"]; guestAction?: MultiplayerRound["guestAction"] }>();
+// The room as each update over the channel had it, in the order of the database.
+let updates: Room[] = [];
+const pastRounds = new Set<string>();
 let hostClockOffsetMs = 0;
 let bestClockRoundTripMs = Infinity;
 let clockPingTimer: number | undefined;
@@ -206,6 +209,44 @@ function mapRoom(row: RoomRow): Room {
     createdAt: row.created_at,
   };
 }
+
+function sameValue(first: unknown, second: unknown): boolean {
+  if (typeof first !== "object" || typeof second !== "object" || !first || !second) return first === second;
+  const keys = Object.keys(first);
+  return keys.length === Object.keys(second).length && keys.every(key => sameValue((first as Record<string, unknown>)[key], (second as Record<string, unknown>)[key]));
+}
+function sameRoom(first: Room, second: Room) {
+  return first.guestId === second.guestId && first.status === second.status && sameValue(first.roundState, second.roundState);
+}
+// A round only ever gains actions and a winner, and once another one is dealt it does not come back.
+function isEarlierRound(next: Room) {
+  if (!room || next.guestId !== room.guestId) return false;
+  const known = room.roundState.round;
+  const round = next.roundState.round;
+  if (!round) return Boolean(known && !known.matchWinner);
+  if (pastRounds.has(round.id)) return true;
+  return known?.id === round.id && !round.winner && Boolean(known.winner || (known.hostAction && !round.hostAction) || (known.guestAction && !round.guestAction));
+}
+// The room comes as an answer to an own request and as an update over the channel, and either can be
+// late. Everything goes through here, so that an older room never replaces a newer one.
+function takeRoom(next: Room) {
+  if (isEarlierRound(next)) return false;
+  const known = room?.roundState.round?.id;
+  const round = next.roundState.round?.id;
+  if (known && known !== round) pastRounds.add(known);
+  if (round) pastRounds.delete(round);
+  room = next;
+  return true;
+}
+// asked: how many updates had come when the request was sent. An answer that looks like one of the
+// updates before the newest is older than that one. Returns the room that counts now.
+function takeAnswer(row: RoomRow, asked: number): Room {
+  if (room?.code !== row.code) throw new MultiplayerError("The host left the room.");
+  const answer = mapRoom(row);
+  if (!updates.slice(Math.max(0, asked - 1), -1).some(update => sameRoom(update, answer))) takeRoom(answer);
+  return room;
+}
+
 function mapQueueEntry(row: QuickMatchQueueRow): QuickMatchQueueEntry {
   return { userId: row.user_id, mode: row.mode, roomCode: row.room_code, createdAt: row.created_at, matchedAt: row.matched_at };
 }
@@ -234,10 +275,10 @@ function roomCode() {
 
 async function updateRoom(values: Partial<RoomRow>) {
   if (!room) throw new MultiplayerError("Create or join a room first.");
+  const asked = updates.length;
   const { data, error } = await (await requireClient()).from("duel_rooms").update(values).eq("code", room.code).select().single<RoomRow>();
   if (error) throw explain(error);
-  room = mapRoom(data);
-  return room;
+  return takeAnswer(data, asked);
 }
 
 // READY UP and the names are part of the state that every write replaces. So a change only counts
@@ -247,15 +288,15 @@ async function changeRoom(change: (room: Room) => Partial<RoomRow> | null) {
   const { code } = room;
   const supabase = await requireClient();
   for (let attempt = 0; attempt < 5; attempt++) {
+    const asked = updates.length;
     const { data, error } = await supabase.from("duel_rooms").select().eq("code", code).single<RoomRow>();
     if (error) throw explain(error);
-    const current = mapRoom(data);
-    const values = change(current);
-    if (!values) return room = current;
+    const values = change(mapRoom(data));
+    if (!values) return takeAnswer(data, asked);
     const { data: written, error: writeError } = await supabase.from("duel_rooms").update(values).eq("code", code)
       .eq("round_state", JSON.stringify(data.round_state)).select().returns<RoomRow[]>();
     if (writeError) throw explain(writeError);
-    if (written[0]) return room = mapRoom(written[0]);
+    if (written[0]) return takeAnswer(written[0], asked);
   }
   throw new MultiplayerError("Unable to update the room. Please try again.");
 }
@@ -335,11 +376,16 @@ export const multiplayer: MultiplayerService = {
     if (!room || !client) return () => undefined;
     channel?.unsubscribe();
     const code = room.code;
+    updates = [room];
+    pastRounds.clear();
     channel = client.channel(`duel-room-${code}`).on("broadcast", { event: "webrtc" }, payload => { void handleSignal(payload.payload as Signal); }).on("postgres_changes", { event: "*", schema: "public", table: "duel_rooms", filter: `code=eq.${code}` }, payload => {
+      if (room?.code !== code) return;
       if (payload.eventType === "DELETE") { room = null; onRoom(null); return; }
-       room = mapRoom(payload.new as RoomRow);
-       onRoom(room);
-       void userId().then(id => { if (room?.guestId && room.hostId === id) void ensurePeer(true); });
+      const update = mapRoom(payload.new as RoomRow);
+      updates.push(update);
+      if (!takeRoom(update)) return;
+      onRoom(update);
+      void userId().then(id => { if (room?.guestId && room.hostId === id) void ensurePeer(true); });
     }).subscribe(status => {
       if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") onError("Realtime connection failed. Confirm Realtime is enabled for public.duel_rooms.");
       if (status === "SUBSCRIBED") void userId().then(id => {
@@ -435,29 +481,31 @@ export const multiplayer: MultiplayerService = {
   async submitRoundAction(roundId, reactionMs, falseStart, payload) {
     const id = await userId();
     if (!room || (room.hostId !== id && room.guestId !== id)) throw new MultiplayerError("You are not seated in this room.");
+    const { code } = room;
     // Both players often act in the same moment, and a write replaces the whole round. So it only
     // counts while the round is as it was read; otherwise it is read again, with the rival's action.
     for (let attempt = 0; attempt < 5; attempt++) {
-      const { data, error } = await (await requireClient()).from("duel_rooms").select().eq("code", room.code).single<RoomRow>();
+      const asked = updates.length;
+      const { data, error } = await (await requireClient()).from("duel_rooms").select().eq("code", code).single<RoomRow>();
       if (error) throw explain(error);
-      room = mapRoom(data);
-      const current = room.roundState.round;
-      const [actionKey, rivalKey] = room.hostId === id ? ["hostAction", "guestAction"] as const : ["guestAction", "hostAction"] as const;
+      const read = mapRoom(data);
+      const current = read.roundState.round;
+      const [actionKey, rivalKey] = read.hostId === id ? ["hostAction", "guestAction"] as const : ["guestAction", "hostAction"] as const;
       // The host may have decided the round already with the action from the direct connection.
-      if (current?.id === roundId && current.winner && current[actionKey]) return room;
-      if (room.status !== "playing" || !current || current.id !== roundId || current.winner) throw new MultiplayerError("That round has already ended.");
-      const gameMode = current.gameMode ?? room.mode;
+      if (current?.id === roundId && current.winner && current[actionKey]) return takeAnswer(data, asked);
+      if (read.status !== "playing" || !current || current.id !== roundId || current.winner) throw new MultiplayerError("That round has already ended.");
+      const gameMode = current.gameMode ?? read.mode;
       if (gameMode === "trail-trace" && (!Number.isFinite(payload?.score) || !Number.isFinite(payload?.progress) || !Number.isFinite(payload?.accuracy) || payload?.reachedEnd !== true || payload!.score! < 0 || payload!.score! > 108 || payload!.progress! < minimumTrailProgress || payload!.progress! > 100 || payload!.accuracy! < minimumTrailAccuracy || payload!.accuracy! > 100)) throw new MultiplayerError("Finish the trail with a steady line before submitting.");
       if (gameMode === "rock-paper-scissors" && !["rock", "paper", "scissors"].includes(payload?.choice ?? "")) throw new MultiplayerError("Choose rock, paper, or scissors.");
       if (gameMode === "bottle-shot" && (!current.endAt || Date.now() < multiplayer.localTime(current.endAt))) throw new MultiplayerError("Bottle Shot scores unlock when the 30-second round ends.");
       if (current[actionKey]) throw new MultiplayerError("You already acted this round.");
       const round = { ...current, [actionKey]: { at: new Date().toISOString(), reactionMs, ...(falseStart ? { falseStart: true } : {}), ...payload } };
-      let write = (await requireClient()).from("duel_rooms").update({ round_state: { ...room.roundState, round } }).eq("code", room.code)
+      let write = (await requireClient()).from("duel_rooms").update({ round_state: { ...read.roundState, round } }).eq("code", read.code)
         .eq("round_state->round->>id", roundId).is("round_state->round->winner", null);
       if (!current[rivalKey]) write = write.is(`round_state->round->${rivalKey}`, null);
       const { data: written, error: writeError } = await write.select().returns<RoomRow[]>();
       if (writeError) throw explain(writeError);
-      if (written[0]) return room = mapRoom(written[0]);
+      if (written[0]) return takeAnswer(written[0], asked);
     }
     throw new MultiplayerError("Unable to save your action. Please try again.");
   },
@@ -465,22 +513,23 @@ export const multiplayer: MultiplayerService = {
   async resolveRound(roundId, allowSingleReaction = false) {
     const id = await userId();
     if (!room || room.hostId !== id) throw new MultiplayerError("Only the host can resolve a round.");
+    const asked = updates.length;
     const { data, error } = await (await requireClient()).from("duel_rooms").select().eq("code", room.code).single<RoomRow>();
     if (error) throw explain(error);
-    room = mapRoom(data);
-    const current = room.roundState.round;
-    if (!current || current.id !== roundId || current.winner) return room;
-    const gameMode = current.gameMode ?? room.mode;
-    if (gameMode === "bottle-shot" && (!current.endAt || Date.now() < multiplayer.localTime(current.endAt))) return room;
+    const latest = takeAnswer(data, asked);
+    const current = latest.roundState.round;
+    if (!current || current.id !== roundId || current.winner) return latest;
+    const gameMode = current.gameMode ?? latest.mode;
+    if (gameMode === "bottle-shot" && (!current.endAt || Date.now() < multiplayer.localTime(current.endAt))) return latest;
     const host = current.hostAction;
     const guest = current.guestAction;
-    if (!host && !guest) return room;
+    if (!host && !guest) return latest;
     const hinted = peerActions.get(roundId);
     const hostAction = host ?? hinted?.hostAction;
     const guestAction = guest ?? hinted?.guestAction;
-    if ((gameMode === "trail-trace" || gameMode === "bottle-shot" || gameMode === "rock-paper-scissors") && (!hostAction || !guestAction)) return room;
+    if ((gameMode === "trail-trace" || gameMode === "bottle-shot" || gameMode === "rock-paper-scissors") && (!hostAction || !guestAction)) return latest;
     const reactionRace = gameMode === "original-quick-draw" || gameMode === "word-duel";
-    if (reactionRace && (!hostAction || !guestAction) && !allowSingleReaction) return room;
+    if (reactionRace && (!hostAction || !guestAction) && !allowSingleReaction) return latest;
     const tieToleranceMs = 3;
     const winner = gameMode === "trail-trace" || gameMode === "bottle-shot"
       ? (hostAction!.score ?? 0) === (guestAction!.score ?? 0) ? "tie" : (hostAction!.score ?? 0) > (guestAction!.score ?? 0) ? "host" : "guest"
@@ -495,9 +544,9 @@ export const multiplayer: MultiplayerService = {
           : hostAction.reactionMs < guestAction.reactionMs ? "host" : "guest";
     const hostWins = (current.seriesHostWins ?? 0) + (winner === "host" ? 1 : 0);
     const guestWins = (current.seriesGuestWins ?? 0) + (winner === "guest" ? 1 : 0);
-    const isSeries = room.mode === "showdown-series" || gameMode === "rock-paper-scissors";
-    const nextRoundHost = room.mode === "showdown-series" ? winner === "tie" ? "host" : winner : undefined;
-    return updateRoom({ round_state: { ...room.roundState, round: { ...current, hostAction, guestAction, winner, resolvedAt: new Date().toISOString(), ...(isSeries ? { seriesHostWins: hostWins, seriesGuestWins: guestWins, matchWinner: hostWins === 3 ? "host" : guestWins === 3 ? "guest" : undefined } : {}), ...(nextRoundHost ? { nextRoundHost } : {}) } } });
+    const isSeries = latest.mode === "showdown-series" || gameMode === "rock-paper-scissors";
+    const nextRoundHost = latest.mode === "showdown-series" ? winner === "tie" ? "host" : winner : undefined;
+    return updateRoom({ round_state: { ...latest.roundState, round: { ...current, hostAction, guestAction, winner, resolvedAt: new Date().toISOString(), ...(isSeries ? { seriesHostWins: hostWins, seriesGuestWins: guestWins, matchWinner: hostWins === 3 ? "host" : guestWins === 3 ? "guest" : undefined } : {}), ...(nextRoundHost ? { nextRoundHost } : {}) } } });
   },
   sendLiveAction(event) { if (transport !== "connected" || !dataChannel) return false; try { dataChannel.send(JSON.stringify({ type: "action", event })); return true; } catch { transport = "fallback"; return false; } },
   onLiveEvent(listener) { liveListener = listener; return () => { if (liveListener === listener) liveListener = undefined; }; },
