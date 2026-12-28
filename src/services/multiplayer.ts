@@ -58,6 +58,8 @@ let localUserId: string | null = null;
 let peer: RTCPeerConnection | null = null;
 // Names the current attempt to connect, so that late answers to an earlier one are ignored.
 let link = "";
+// The host's addresses that arrive while the guest still waits for the TURN credentials.
+let earlyCandidates: RTCIceCandidateInit[] = [];
 let dataChannel: RTCDataChannel | null = null;
 let transport: "connecting" | "connected" | "fallback" | "unavailable" = typeof RTCPeerConnection === "undefined" ? "unavailable" : "fallback";
 let liveListener: ((event: { roundId: string }) => void) | undefined;
@@ -70,6 +72,7 @@ function closePeer() {
   dataChannel?.close(); dataChannel = null;
   peer?.close(); peer = null;
   link = "";
+  earlyCandidates = [];
   peerActions.clear();
   window.clearTimeout(clockPingTimer);
   clockPingTimer = undefined;
@@ -167,12 +170,18 @@ async function handleSignal(payload: Signal) {
     const attempt = payload.link ?? crypto.randomUUID();
     await ensurePeer(false, attempt); if (!peer || link !== attempt) return;
     const current = peer;
-    await current.setRemoteDescription(payload.sdp); const answer = await current.createAnswer();
+    await current.setRemoteDescription(payload.sdp);
+    if (link !== attempt) return;
+    for (const candidate of earlyCandidates.splice(0)) void current.addIceCandidate(candidate).catch(() => undefined);
+    const answer = await current.createAnswer();
     if (link !== attempt) return;
     await current.setLocalDescription(answer); await sendSignal({ type: "answer", link: attempt, sdp: answer });
   } else if (payload.link && payload.link !== link) return;
   else if (payload.type === "answer" && initiator && payload.sdp && peer) await peer.setRemoteDescription(payload.sdp);
-  else if (payload.type === "ice" && payload.candidate && peer) await peer.addIceCandidate(payload.candidate).catch(() => undefined);
+  else if (payload.type === "ice" && payload.candidate) {
+    if (peer) await peer.addIceCandidate(payload.candidate).catch(() => undefined);
+    else if (link) earlyCandidates.push(payload.candidate);
+  }
 }
 
 // Most of the JavaScript is the Supabase client, so it is only downloaded for multiplayer.

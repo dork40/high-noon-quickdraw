@@ -12,7 +12,11 @@ const root = path.resolve(import.meta.dirname, "..");
 const supabase = "https://test.supabase.co";
 export const ids = { host: "11111111-1111-4111-8111-111111111111", guest: "22222222-2222-4222-8222-222222222222" };
 
-export async function startGame() {
+export const authority = "https://authority.test";
+
+// relay: with an address for the TURN credentials, which openPlayer answers.
+export async function startGame({ relay = false } = {}) {
+  if (relay) process.env.VITE_AUTHORITY_URL = authority;
   process.env.VITE_SUPABASE_URL = supabase;
   process.env.VITE_SUPABASE_PUBLISHABLE_KEY = "test-key";
   const outDir = await fs.mkdtemp(path.join(os.tmpdir(), "high-noon-"));
@@ -96,7 +100,9 @@ export function createTown({ browser, url }) {
 
   // direct: with the direct connection between the browsers, but without a server outside.
   // clockAhead: how many milliseconds the clock of this player is ahead.
-  async function openPlayer(id, { direct = false, clockAhead = 0 } = {}) {
+  // relayDelay: the player has a ticket for the TURN server and gets the credentials after so many milliseconds.
+  // unreachable: the rival never hears the addresses of this player.
+  async function openPlayer(id, { direct = false, clockAhead = 0, relayDelay, unreachable = false } = {}) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await context.newPage();
     page.on("pageerror", error => town.errors.push(error.message));
@@ -114,9 +120,18 @@ export function createTown({ browser, url }) {
       window.nextTest = 0;
       Math.random = () => window.nextTest / 5 + 0.01;
     }, { direct, clockAhead });
+    if (relayDelay !== undefined) {
+      await page.addInitScript(() => sessionStorage.setItem("high-noon-turn-ticket", "ticket"));
+      await page.route(`${authority}/**`, async route => {
+        const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };
+        if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+        await new Promise(resolve => setTimeout(resolve, relayDelay));
+        return route.fulfill({ headers, json: { iceServers: [{ urls: "stun:127.0.0.1:9" }], expiresAt: new Date(Date.now() + 60000).toISOString() } });
+      });
+    }
     await page.routeWebSocket(/test\.supabase\.co/, socket => socket.onMessage(message => {
       const [joinRef, ref, topic, event, payload] = typeof message === "string" ? JSON.parse(message) : readBroadcast(message);
-      if (event === "broadcast") {
+      if (event === "broadcast" && !(unreachable && payload.payload.type === "ice")) {
         for (const listener of listeners) if (listener.socket !== socket && listener.topic === topic) listener.socket.send(JSON.stringify([null, null, topic, event, payload]));
       }
       let response = {};
