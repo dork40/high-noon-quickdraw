@@ -2,7 +2,7 @@ import "./style.css";
 import { aiBottleScore, aiRpsChoice, bottleMissPenalty, bottleRoundMs, bottleScore, bottleTargetMs, bottlesPerWave, createBottleSchedule, createRoundTiming, falseStart, ghostStarterTargetMs, randomBetween, randomDuelWord, resolveRps, resolveShot, rpsDecisionMs, settings } from "./game/rules";
 import { isMuted, loadMuted, playSound, toggleMuted } from "./game/audio";
 import { aiTrailScore, createTrail, isValidTrailScore, scoreTrail, type TrailPoint } from "./game/trail";
-import { multiplayer } from "./services/multiplayer";
+import { multiplayer, roundControllerId } from "./services/multiplayer";
 import { authority } from "./services/authority";
 import type { AiDifficulty, DuelResult, DirectGameMode, GameMode, LocalModeStats, MultiplayerGameMode, MultiplayerRound, PlayerProfile, Room, Round, RpsChoice } from "./types";
 
@@ -358,6 +358,7 @@ window.addEventListener("blur", () => { pointerHeld = false; });
 function renderCountdown() { if (!pointerHeld) render(); }
 
 function render() {
+  const typedWord = root.querySelector<HTMLInputElement>("#word-input")?.value;
   root.innerHTML = page === "home" ? homeView() : page === "mode-select" ? modeSelectView() : page === "game" ? gameView() : page === "multiplayer" ? multiplayerView() : page === "profile" ? profileView() : howToView();
   if (page === "game" && (mode === "showdown-series" || multiplayerRoom?.mode === "showdown-series")) {
     const shared = multiplayerRoom?.roundState.round;
@@ -417,7 +418,9 @@ function render() {
   root.querySelector("#fullscreen-toggle")?.addEventListener("click", toggleFullscreen);
   const canvas = root.querySelector<HTMLCanvasElement>("#trail-canvas");
   if (canvas) setupTrailCanvas(canvas);
-  if ((round.mode === "word-duel" && round.phase === "word") || (multiplayerRoom?.status === "playing" && multiplayerRoom.mode === "word-duel" && multiplayerSignal?.roundId === multiplayerRoom.roundState.round?.id)) window.setTimeout(() => root.querySelector<HTMLInputElement>("#word-input")?.focus(), 0);
+  const wordInput = root.querySelector<HTMLInputElement>("#word-input");
+  if (wordInput && typedWord) wordInput.value = typedWord;
+  if (wordInput) window.setTimeout(() => root.querySelector<HTMLInputElement>("#word-input")?.focus(), 0);
 }
 
 function setupTrailCanvas(canvas: HTMLCanvasElement) {
@@ -612,10 +615,7 @@ function cancelQuickMatch() {
 }
 
 function canStartMultiplayerRound(room = multiplayerRoom) {
-  if (!room) return false;
-  const prior = room.roundState.round;
-  const controller = room.mode === "showdown-series" && prior?.winner ? prior.nextRoundHost ?? room.hostId : room.hostId;
-  return controller === multiplayerUserId;
+  return Boolean(room) && roundControllerId(room!) === multiplayerUserId;
 }
 function sleep(ms: number) { return new Promise<void>(resolve => window.setTimeout(resolve, ms)); }
 
