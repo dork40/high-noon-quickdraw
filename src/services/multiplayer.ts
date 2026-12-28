@@ -211,6 +211,12 @@ async function updateRoom(values: Partial<RoomRow>) {
   return room;
 }
 
+// The host deals, except in a Showdown Series: there the winner of the last round does.
+export function roundControllerId(room: Room) {
+  const prior = room.roundState.round;
+  return room.mode === "showdown-series" && prior?.winner && prior.nextRoundHost === "guest" ? room.guestId : room.hostId;
+}
+
 export const multiplayer: MultiplayerService = {
   isConfigured: () => Boolean(url && key),
   authenticate: userId,
@@ -360,8 +366,7 @@ export const multiplayer: MultiplayerService = {
   async startRound(round) {
     const id = await userId();
     const prior = room?.roundState.round;
-    const controller = room?.mode === "showdown-series" && prior?.winner ? prior.nextRoundHost ?? room.hostId : room?.hostId;
-    if (!room || controller !== id || !room.guestId || !room.roundState.hostReady || !room.roundState.guestReady || (room.status !== "ready" && !prior?.winner) || prior?.matchWinner) throw new MultiplayerError("Both players must be ready before the designated round controller starts a round.");
+    if (!room || roundControllerId(room) !== id || !room.guestId || !room.roundState.hostReady || !room.roundState.guestReady || (room.status !== "ready" && !prior?.winner) || prior?.matchWinner) throw new MultiplayerError("Both players must be ready before the designated round controller starts a round.");
     return updateRoom({ round_state: { ...room.roundState, round }, status: "playing" });
   },
   async restartSeries() {
