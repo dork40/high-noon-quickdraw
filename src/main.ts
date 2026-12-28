@@ -813,6 +813,7 @@ async function submitTrailScore(result: { score: number; progress: number; accur
   const room = multiplayerRoom;
   const shared = room?.roundState.round;
   if (!room || !shared || multiplayerActionBusy || shared.winner) return;
+  const session = multiplayerSession;
   const isHost = room.hostId === multiplayerUserId;
   multiplayerActionBusy = true;
   render();
@@ -820,14 +821,17 @@ async function submitTrailScore(result: { score: number; progress: number; accur
     if (!isValidTrailScore(result)) throw new Error("Finish the trail with a steady line before submitting.");
     multiplayer.sendLiveAction({ roundId: shared.id, reactionMs: 0, falseStart: false, payload: result });
     const nextRoom = await multiplayer.submitRoundAction(shared.id, 0, false, result);
+    if (session !== multiplayerSession) return;
     multiplayerRoom = nextRoom;
     // Trail Trace is resolved only after both score payloads are present.
     if (isHost) await resolveMultiplayerRound(shared.id);
   } catch (error) {
-    multiplayerNotice = error instanceof Error ? error.message : "Unable to submit your trail score.";
+    if (session === multiplayerSession) multiplayerNotice = error instanceof Error ? error.message : "Unable to submit your trail score.";
   } finally {
-    multiplayerActionBusy = false;
-    if (page === "game") render();
+    if (session === multiplayerSession) {
+      multiplayerActionBusy = false;
+      if (page === "game") render();
+    }
   }
 }
 
@@ -867,14 +871,16 @@ async function submitBottleScore() {
   if (!room || !shared || multiplayerActionBusy || shared.winner || !shared.endAt || Date.now() < multiplayer.localTime(shared.endAt)) return;
   const isHost = room.hostId === multiplayerUserId;
   if (isHost ? shared.hostAction : shared.guestAction) return;
+  const session = multiplayerSession;
   multiplayerActionBusy = true;
   try {
     multiplayer.sendLiveAction({ roundId: shared.id, reactionMs: 0, falseStart: false, payload: { score: bottleScoreTotal } });
     const nextRoom = await multiplayer.submitRoundAction(shared.id, 0, false, { score: bottleScoreTotal });
+    if (session !== multiplayerSession) return;
     multiplayerRoom = nextRoom;
     if (isHost) await resolveMultiplayerRound(shared.id);
-  } catch (error) { multiplayerNotice = error instanceof Error ? error.message : "Unable to submit your Bottle Shot score."; }
-  finally { multiplayerActionBusy = false; if (page === "game") render(); }
+  } catch (error) { if (session === multiplayerSession) multiplayerNotice = error instanceof Error ? error.message : "Unable to submit your Bottle Shot score."; }
+  finally { if (session === multiplayerSession) { multiplayerActionBusy = false; if (page === "game") render(); } }
 }
 
 function beginRound() {
@@ -981,10 +987,11 @@ function finishRps(result: DuelResult) {
 async function sendRpsChoice(choice: RpsChoice) {
   const room = multiplayerRoom; const shared = room?.roundState.round;
   if (!room || !shared || multiplayerActionBusy || shared.winner) return;
+  const session = multiplayerSession;
   multiplayerActionBusy = true;
-  try { multiplayer.sendLiveAction({ roundId: shared.id, reactionMs: 0, falseStart: false, payload: { choice } }); multiplayerRoom = await multiplayer.submitRoundAction(shared.id, 0, false, { choice }); if (room.hostId === multiplayerUserId) await resolveMultiplayerRound(shared.id); }
-  catch (error) { multiplayerNotice = error instanceof Error ? error.message : "Unable to lock your choice."; }
-  finally { multiplayerActionBusy = false; render(); }
+  try { multiplayer.sendLiveAction({ roundId: shared.id, reactionMs: 0, falseStart: false, payload: { choice } }); const nextRoom = await multiplayer.submitRoundAction(shared.id, 0, false, { choice }); if (session !== multiplayerSession) return; multiplayerRoom = nextRoom; if (room.hostId === multiplayerUserId) await resolveMultiplayerRound(shared.id); }
+  catch (error) { if (session === multiplayerSession) multiplayerNotice = error instanceof Error ? error.message : "Unable to lock your choice."; }
+  finally { if (session === multiplayerSession) { multiplayerActionBusy = false; render(); } }
 }
 function finishTrail(result: { score: number; progress: number; accuracy: number }) {
   const opponentScore = aiTrailScore(aiDifficulty);

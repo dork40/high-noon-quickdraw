@@ -44,8 +44,8 @@ function readBroadcast(message) {
 
 // One room and one queue, shared by the players opened here.
 export function createTown({ browser, url }) {
-  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, openPlayer };
-  let room, listeners = [], readers = [], writers = [], held;
+  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, holdAnswer, holdUpdates, openPlayer, room: () => room };
+  let room, listeners = [], readers = [], writers = [], held, heldAnswer, heldUpdates;
 
   // The filters on the round, such as round_state->round->winner=is.null, or on the whole state.
   function matches(query) {
@@ -91,11 +91,39 @@ export function createTown({ browser, url }) {
     return wait;
   }
 
-  function sendRoom() {
+  // Makes the next change by this player at once, but keeps the answer to it until the returned function is called.
+  function holdAnswer(id) {
+    let release;
+    heldAnswer = { id, wait: new Promise(resolve => { release = resolve; }) };
+    return release;
+  }
+  function answer(id) {
+    if (heldAnswer?.id !== id) return;
+    const { wait } = heldAnswer;
+    heldAnswer = undefined;
+    return wait;
+  }
+
+  // Keeps the updates for this player, who still gets the answers. The returned function sends them on, in order;
+  // with a number only so many of them.
+  function holdUpdates(id) {
+    const waiting = [];
+    heldUpdates = { id, waiting };
+    return (count = Infinity) => {
+      if (count === Infinity) heldUpdates = undefined;
+      for (const send of waiting.splice(0, count)) send();
+    };
+  }
+
+  function sendRoom(type = "UPDATE") {
     const columns = Object.keys(room).map(name => ({ name, type: name === "round_state" ? "jsonb" : "text" }));
-    for (const { socket, topic } of listeners) socket.send(JSON.stringify([null, null, topic, "postgres_changes", {
-      ids: [1], data: { type: "UPDATE", schema: "public", table: "duel_rooms", commit_timestamp: new Date().toISOString(), columns, record: room, old_record: {}, errors: null },
-    }]));
+    for (const { socket, topic, id } of listeners) {
+      const update = JSON.stringify([null, null, topic, "postgres_changes", {
+        ids: [1], data: { type, schema: "public", table: "duel_rooms", commit_timestamp: new Date().toISOString(), columns, record: room, old_record: {}, errors: null },
+      }]);
+      if (heldUpdates?.id === id) heldUpdates.waiting.push(() => socket.send(update));
+      else socket.send(update);
+    }
   }
 
   // direct: with the direct connection between the browsers, but without a server outside.
@@ -137,7 +165,7 @@ export function createTown({ browser, url }) {
       let response = {};
       if (event === "phx_join") {
         response = { postgres_changes: payload.config.postgres_changes.map((change, index) => ({ id: index + 1, ...change })) };
-        if (topic.includes("duel-room-")) listeners.push({ socket, topic });
+        if (topic.includes("duel-room-")) listeners.push({ socket, topic, id });
       }
       if (event === "phx_leave") listeners = listeners.filter(listener => listener.socket !== socket || listener.topic !== topic);
       socket.send(JSON.stringify([joinRef, ref, topic, "phx_reply", { status: "ok", response }]));
@@ -160,8 +188,10 @@ export function createTown({ browser, url }) {
         if (request.method() === "POST") room = { guest_id: null, created_at: new Date().toISOString(), ...sent, code: "ABC234" };
         const found = request.method() !== "PATCH" || matches(searchParams);
         if (request.method() === "PATCH" && found) { room = { ...room, ...sent }; sendRoom(); }
+        if (request.method() === "DELETE") sendRoom("DELETE");
         json = request.headers().accept?.includes("pgrst.object") ? room : found ? [room] : [];
         if (request.method() === "GET") await readTogether();
+        if (request.method() === "PATCH" && found) await answer(id);
       }
       else if (pathname === "/rest/v1/rpc/request_quick_match") {
         town.queue.set(id, { user_id: id, mode: request.postDataJSON().p_mode, room_code: null, created_at: new Date().toISOString(), matched_at: null });
