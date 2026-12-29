@@ -31,6 +31,8 @@ let quickMatchStatus: "idle" | "searching" | "matched" | "error" = "idle";
 let quickMatchNotice = "";
 let quickMatchStartedAt: number | undefined;
 let quickMatchTimer: number | undefined;
+// The match the host has closed. A late answer must not bring it back.
+let closedMatch = "";
 let stopQuickMatchSubscription: (() => void) | undefined;
 let multiplayerActionBusy = false;
 let sharedStartPending = false;
@@ -566,8 +568,9 @@ function listenToRoom() {
   let channelNotice = "";
   stopRoomSubscription = multiplayer.subscribeToRoom(nextRoom => {
     if (session !== multiplayerSession) return;
+    const closedCode = nextRoom ? "" : multiplayerRoom?.code ?? "";
     multiplayerRoom = nextRoom;
-    if (!nextRoom) multiplayerNotice = "The host left the room.";
+    if (!nextRoom) { multiplayerNotice = "The host left the room."; resumeQuickMatch(closedCode); }
     else if (nextRoom.guestId && multiplayerNotice === rivalLeftNotice) multiplayerNotice = "";
     if (nextRoom?.status === "ready" && canStartMultiplayerRound(nextRoom)) void startMultiplayerRound();
     if (nextRoom?.status === "playing" && nextRoom.roundState.round) {
@@ -634,7 +637,7 @@ function leaveRoom() {
 function acceptQuickMatch(nextRoom: Room) {
   // The search, the regular check and the queue can all bring the match. Only the first one counts,
   // because the room has gone on since then.
-  if (quickMatchStatus === "matched") return;
+  if (quickMatchStatus === "matched" || nextRoom.code === closedMatch) return;
   multiplayer.enterRoom(nextRoom);
   multiplayerRoom = nextRoom;
   quickMatchStatus = "matched";
@@ -644,6 +647,20 @@ function acceptQuickMatch(nextRoom: Room) {
   stopQuickMatchSubscription?.();
   stopQuickMatchSubscription = undefined;
   listenToRoom();
+}
+// The queue still has a player whose rival closed the room, so somebody else can be matched with him.
+function resumeQuickMatch(code: string) {
+  if (quickMatchStatus !== "matched") return;
+  closedMatch = code;
+  quickMatchStatus = "idle";
+  quickMatchNotice = "";
+  void restoreQuickMatch();
+}
+function followQuickMatch() {
+  window.clearInterval(quickMatchTimer);
+  quickMatchTimer = window.setInterval(() => { if (page === "multiplayer" && quickMatchStatus === "searching") updateSearchTime(); }, 1_000);
+  stopQuickMatchSubscription?.();
+  stopQuickMatchSubscription = multiplayer.subscribeToQuickMatch(nextRoom => { acceptQuickMatch(nextRoom); if (page === "multiplayer") render(); }, message => { quickMatchStatus = "error"; quickMatchNotice = message; if (page === "multiplayer") render(); });
 }
 async function restoreQuickMatch() {
   const hasRoom = () => Boolean(multiplayerRoom) || quickMatchStatus === "matched";
@@ -657,11 +674,7 @@ async function restoreQuickMatch() {
     quickMatchStatus = "searching";
     quickMatchStartedAt ??= Date.now();
     quickMatchNotice = "Search restored. Looking for a gunslinger in your selected mode...";
-    if (!stopQuickMatchSubscription) {
-      stopQuickMatchSubscription = multiplayer.subscribeToQuickMatch(acceptQuickMatch, message => {
-        quickMatchStatus = "error"; quickMatchNotice = message; if (page === "multiplayer") render();
-      });
-    }
+    if (!stopQuickMatchSubscription) followQuickMatch();
     if (page === "multiplayer") render();
   } catch (error) {
     quickMatchStatus = "error";
@@ -675,10 +688,7 @@ function startQuickMatch() {
     try {
       multiplayerUserId = await multiplayer.authenticate();
       quickMatchStatus = "searching"; quickMatchStartedAt = Date.now(); quickMatchNotice = "";
-      window.clearInterval(quickMatchTimer);
-      quickMatchTimer = window.setInterval(() => { if (page === "multiplayer" && quickMatchStatus === "searching") updateSearchTime(); }, 1_000);
-      stopQuickMatchSubscription?.();
-      stopQuickMatchSubscription = multiplayer.subscribeToQuickMatch(nextRoom => { acceptQuickMatch(nextRoom); if (page === "multiplayer") render(); }, message => { quickMatchStatus = "error"; quickMatchNotice = message; if (page === "multiplayer") render(); });
+      followQuickMatch();
       const nextRoom = await multiplayer.requestQuickMatch(quickMatchMode);
       if (nextRoom) acceptQuickMatch(nextRoom);
     } catch (error) {

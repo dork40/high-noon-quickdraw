@@ -10,7 +10,7 @@ import { build, preview } from "vite";
 
 const root = path.resolve(import.meta.dirname, "..");
 const supabase = "https://test.supabase.co";
-export const ids = { host: "11111111-1111-4111-8111-111111111111", guest: "22222222-2222-4222-8222-222222222222" };
+export const ids = { host: "11111111-1111-4111-8111-111111111111", guest: "22222222-2222-4222-8222-222222222222", third: "33333333-3333-4333-8333-333333333333" };
 
 export const authority = "https://authority.test";
 
@@ -45,7 +45,7 @@ function readBroadcast(message) {
 // One room and one queue, shared by the players opened here.
 export function createTown({ browser, url }) {
   const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, holdAnswer, holdUpdates, cutLine, holdListening, openPlayer, room: () => room };
-  let room, listeners = [], readers = [], writers = [], heldAnswer, heldUpdates, heldListening, lines = [];
+  let room, listeners = [], readers = [], writers = [], heldAnswer, heldUpdates, heldListening, lines = [], matchCount = 0;
   const held = new Map(), cut = new Set();
 
   // The filters on the round, such as round_state->round->winner=is.null, or on the whole state.
@@ -177,13 +177,20 @@ export function createTown({ browser, url }) {
     const rival = [...town.queue.values()].find(entry => entry.user_id !== id && entry.mode === mode && !entry.room_code);
     town.queue.set(id, { user_id: id, mode, room_code: null, created_at, matched_at: null });
     if (!rival) return null;
-    room = { code: "QCK234", host_id: rival.user_id, guest_id: id, mode, status: "lobby", round_state: { hostReady: false, guestReady: false }, created_at };
-    for (const player of [rival.user_id, id]) {
-      const entry = { ...town.queue.get(player), room_code: room.code, matched_at: created_at };
-      town.queue.set(player, entry);
-      send("quick_match_queue", entry, listeners.filter(({ topic }) => topic.endsWith(`quick-match-${player}`)));
-    }
+    room = { code: `QCK${234 + matchCount++}`, host_id: rival.user_id, guest_id: id, mode, status: "lobby", round_state: { hostReady: false, guestReady: false }, created_at };
+    for (const player of [rival.user_id, id]) changeEntry(player, { room_code: room.code, matched_at: created_at });
     return room;
+  }
+  function changeEntry(id, values) {
+    const entry = { ...town.queue.get(id), ...values };
+    town.queue.set(id, entry);
+    send("quick_match_queue", entry, listeners.filter(({ topic }) => topic.endsWith(`quick-match-${id}`)));
+  }
+  // The queue refers to the room with "on delete set null", so both players of a closed room wait again.
+  function closeRoom() {
+    sendRoom("DELETE");
+    for (const entry of [...town.queue.values()]) if (entry.room_code === room.code) changeEntry(entry.user_id, { room_code: null });
+    room = undefined;
   }
 
   // direct: with the direct connection between the browsers, but without a server outside.
@@ -252,7 +259,7 @@ export function createTown({ browser, url }) {
         if (request.method() === "POST") room = { guest_id: null, created_at: new Date().toISOString(), ...sent, code: "ABC234" };
         const found = request.method() === "PATCH" ? matches(searchParams) : Boolean(room);
         if (request.method() === "PATCH" && found) { room = { ...room, ...sent }; sendRoom(); }
-        if (request.method() === "DELETE") { sendRoom("DELETE"); room = undefined; }
+        if (request.method() === "DELETE") closeRoom();
         json = found ? [room] : [];
         if (request.headers().accept?.includes("pgrst.object")) {
           if (room) json = room;
