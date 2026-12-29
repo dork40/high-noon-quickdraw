@@ -48,9 +48,13 @@ export function createTown({ browser, url }) {
   let room, listeners = [], readers = [], writers = [], heldAnswer, heldUpdates, heldListening, lines = [], matchCount = 0;
   const held = new Map(), cut = new Set();
 
+  // Whether the request is about the room there is, and not about one that is gone or has another guest.
+  function isAsked(query) {
+    return Boolean(room) && ["code", "guest_id"].every(name => !query.get(name)?.startsWith("eq.") || query.get(name) === `eq.${room[name]}`);
+  }
   // The filters on the round, such as round_state->round->winner=is.null, or on the whole state.
   function matches(query) {
-    if (!room) return false;
+    if (!isAsked(query)) return false;
     const state = query.get("round_state");
     if (state && !isDeepStrictEqual(JSON.parse(state.replace(/^eq\./, "")), room.round_state)) return false;
     return [...query].filter(([name]) => name.startsWith("round_state->")).every(([name, wanted]) => {
@@ -275,12 +279,12 @@ export function createTown({ browser, url }) {
         if (request.method() === "PATCH") { await writeTogether(); await delivery(id, sent.guest_id ? "join" : "change"); }
         if (request.method() === "GET") await delivery(id, "read");
         if (request.method() === "POST") room = { guest_id: null, created_at: new Date().toISOString(), ...sent, code: "ABC234" };
-        const found = request.method() === "PATCH" ? matches(searchParams) : Boolean(room);
+        const found = request.method() === "PATCH" ? matches(searchParams) : isAsked(searchParams);
         if (request.method() === "PATCH" && found) { room = { ...room, ...sent }; sendRoom(); }
-        if (request.method() === "DELETE") closeRoom();
+        if (request.method() === "DELETE" && found) closeRoom();
         json = found ? [room] : [];
         if (request.headers().accept?.includes("pgrst.object")) {
-          if (room) json = room;
+          if (found) json = room;
           else { status = 406; json = { code: "PGRST116", message: "Cannot coerce the result to a single JSON object" }; }
         }
         if (request.method() === "GET") { await readTogether(); await answer(id, "read"); }
