@@ -196,6 +196,10 @@ $$;
 revoke all on function public.leave_duel_room(text) from public, anon;
 grant execute on function public.leave_duel_room(text) to authenticated;
 
+-- Newer Supabase projects do not open new tables to the API by themselves. The policies above still decide about every row.
+grant select, insert, update, delete on public.duel_rooms to authenticated;
+grant select, insert, delete on public.quick_match_queue to authenticated;
+
 do $$
 begin
   if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'duel_rooms') then
