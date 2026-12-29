@@ -76,6 +76,8 @@ let updates: Room[] = [];
 let caughtUp = 0;
 let readRoom: (() => Promise<void>) | undefined;
 const pastRounds = new Set<string>();
+// The page has the room from an answer, and the channel has not brought it yet.
+let ahead = false;
 let hostClockOffsetMs = 0;
 let bestClockRoundTripMs = Infinity;
 let clockPingTimer: number | undefined;
@@ -238,8 +240,10 @@ function isEarlierRound(next: Room) {
 }
 // The room comes as an answer to an own request and as an update over the channel, and either can be
 // late. Everything goes through here, so that an older room never replaces a newer one.
-function takeRoom(next: Room) {
+function takeRoom(next: Room, fromChannel = false) {
   if (isEarlierRound(next)) return false;
+  if (fromChannel) ahead = false;
+  else if (!room || !sameRoom(room, next)) ahead = true;
   const known = room?.roundState.round?.id;
   const round = next.roundState.round?.id;
   if (known && known !== round) pastRounds.add(known);
@@ -394,13 +398,15 @@ export const multiplayer: MultiplayerService = {
     const code = room.code;
     updates.push(room);
     pastRounds.clear();
+    ahead = false;
     let interrupted = false;
     const show = (next: Room) => {
       onRoom(next);
       void userId().then(id => { if (room?.guestId && room.hostId === id) void ensurePeer(true); });
     };
     // The channel does not send again what happened while it was not listening, so the room is read then.
-    const catchUp = async () => {
+    // mustShow: an update has asked for this look.
+    const catchUp = async (mustShow = false) => {
       const supabase = await requireClient();
       for (let attempt = 0; attempt < 5; attempt++) {
         const known = room;
@@ -415,7 +421,7 @@ export const multiplayer: MultiplayerService = {
         const changed = !sameRoom(known, next);
         if (changed) { caughtUp = updates.push(next); if (!takeRoom(next)) return; }
         // The page may have the room from an answer, but not what an update sets off, such as counting a win.
-        if (changed || interrupted) show(next);
+        if (changed || interrupted || mustShow) show(next);
         interrupted = false;
         return;
       }
@@ -426,7 +432,10 @@ export const multiplayer: MultiplayerService = {
       if (payload.eventType === "DELETE") { room = null; onRoom(null); return; }
       const update = mapRoom(payload.new as RoomRow);
       updates.push(update);
-      if (!takeRoom(update)) return;
+      // The channel keeps the order, so until it brings the room that the page has, an update is probably
+      // older. After an interruption it can be newer as well. Another look tells.
+      if (ahead && !isEarlierRound(update) && !sameRoom(room, update)) { void catchUp(true); return; }
+      if (!takeRoom(update, true)) return;
       show(update);
     }).on("system", {}, payload => {
       // Joining is answered a little before the table is followed.

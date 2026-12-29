@@ -44,7 +44,7 @@ function readBroadcast(message) {
 
 // One room and one queue, shared by the players opened here.
 export function createTown({ browser, url }) {
-  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, holdAnswer, holdUpdates, cutLine, holdListening, openPlayer, room: () => room };
+  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, holdRead, holdAnswer, holdUpdates, cutLine, holdListening, openPlayer, room: () => room };
   let room, listeners = [], readers = [], writers = [], heldAnswer, heldUpdates, heldListening, lines = [], matchCount = 0;
   const held = new Map(), cut = new Set();
 
@@ -82,19 +82,22 @@ export function createTown({ browser, url }) {
 
   // Keeps the next change by this player, or the next few, on its way until the returned function is called.
   // Its "sent" is done as soon as the player has sent the first one.
-  function holdWrite(id, count = 1) {
+  function holdWrite(id, count = 1) { return holdRequest(id, "change", count); }
+  // The same for the next look at the room, which then shows the room as it is when the function is called.
+  function holdRead(id) { return holdRequest(id, "read", 1); }
+  function holdRequest(id, kind, count) {
     let release, onSent;
     const wait = new Promise(resolve => { release = resolve; });
     release.sent = new Promise(resolve => { onSent = resolve; });
-    held.set(id, { wait, onSent, count });
+    held.set(`${kind} ${id}`, { wait, onSent, count });
     return release;
   }
-  function delivery(id) {
-    const write = held.get(id);
-    if (!write) return;
-    if (!--write.count) held.delete(id);
-    write.onSent();
-    return write.wait;
+  function delivery(id, kind = "change") {
+    const request = held.get(`${kind} ${id}`);
+    if (!request) return;
+    if (!--request.count) held.delete(`${kind} ${id}`);
+    request.onSent();
+    return request.wait;
   }
 
   // Makes the next change by this player at once, but keeps the answer to it until the returned function is called.
@@ -263,6 +266,7 @@ export function createTown({ browser, url }) {
       else if (pathname === "/rest/v1/duel_rooms") {
         const sent = request.postDataJSON();
         if (request.method() === "PATCH") { await writeTogether(); if (!sent.guest_id) await delivery(id); }
+        if (request.method() === "GET") await delivery(id, "read");
         if (request.method() === "POST") room = { guest_id: null, created_at: new Date().toISOString(), ...sent, code: "ABC234" };
         const found = request.method() === "PATCH" ? matches(searchParams) : Boolean(room);
         if (request.method() === "PATCH" && found) { room = { ...room, ...sent }; sendRoom(); }
