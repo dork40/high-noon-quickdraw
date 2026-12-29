@@ -611,6 +611,10 @@ function leaveRoom() {
   });
 }
 function acceptQuickMatch(nextRoom: Room) {
+  // The search, the regular check and the queue can all bring the match. Only the first one counts,
+  // because the room has gone on since then.
+  if (quickMatchStatus === "matched") return;
+  multiplayer.enterRoom(nextRoom);
   multiplayerRoom = nextRoom;
   quickMatchStatus = "matched";
   quickMatchStartedAt = undefined;
@@ -621,11 +625,12 @@ function acceptQuickMatch(nextRoom: Room) {
   listenToRoom();
 }
 async function restoreQuickMatch() {
-  if (!multiplayer.isConfigured() || multiplayerRoom || quickMatchStatus === "matched") return;
+  const hasRoom = () => Boolean(multiplayerRoom) || quickMatchStatus === "matched";
+  if (!multiplayer.isConfigured() || hasRoom()) return;
   try {
     multiplayerUserId ??= await multiplayer.authenticate();
     const restored = await multiplayer.restoreQuickMatch();
-    if (!restored) return;
+    if (!restored || hasRoom()) return;
     quickMatchMode = restored.mode as MultiplayerGameMode;
     if (restored.room) { acceptQuickMatch(restored.room); if (page === "multiplayer") render(); return; }
     quickMatchStatus = "searching";
