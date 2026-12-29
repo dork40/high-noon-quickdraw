@@ -261,6 +261,18 @@ export function createTown({ browser, url }) {
         if (request.method() === "GET") { await readTogether(); await answer(id, "read"); }
         if (request.method() === "PATCH" && found) await answer(id);
       }
+      else if (pathname === "/rest/v1/rpc/leave_duel_room") {
+        if (town.oldDatabase) { status = 404; json = { code: "PGRST202", message: "Could not find the function" }; }
+        else {
+          await writeTogether(); await delivery(id);
+          if (room?.guest_id === id && room.code === request.postDataJSON().p_code) {
+            room = { ...room, guest_id: null, status: "lobby", round_state: { ...room.round_state, guestReady: false } };
+            sendRoom();
+          }
+          json = null;
+          await answer(id);
+        }
+      }
       else if (pathname === "/rest/v1/rpc/request_quick_match") {
         json = matchPlayers(id, request.postDataJSON().p_mode);
         await answer(id, "match");

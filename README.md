@@ -181,6 +181,21 @@ revoke all on function public.cancel_quick_match() from public;
 grant execute on function public.request_quick_match(text) to authenticated;
 grant execute on function public.cancel_quick_match() to authenticated;
 
+-- A guest may not update a room to one without a guest, so giving the seat back needs a function.
+create or replace function public.leave_duel_room(p_code text)
+returns void
+language sql
+security definer
+set search_path = public
+as $$
+  update public.duel_rooms
+  set guest_id = null, status = 'lobby', round_state = round_state || '{"guestReady": false}'::jsonb
+  where code = p_code and guest_id = auth.uid();
+$$;
+
+revoke all on function public.leave_duel_room(text) from public, anon;
+grant execute on function public.leave_duel_room(text) to authenticated;
+
 do $$
 begin
   if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'duel_rooms') then
