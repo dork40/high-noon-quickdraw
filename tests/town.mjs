@@ -44,7 +44,7 @@ function readBroadcast(message) {
 
 // One room and one queue, shared by the players opened here.
 export function createTown({ browser, url }) {
-  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, holdAnswer, holdUpdates, cutLine, holdListening, openPlayer, room: () => room };
+  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, holdRead, holdAnswer, holdUpdates, cutLine, holdListening, openPlayer, room: () => room };
   let room, listeners = [], readers = [], writers = [], heldAnswer, heldUpdates, heldListening, lines = [], matchCount = 0;
   const held = new Map(), cut = new Set();
 
@@ -82,23 +82,27 @@ export function createTown({ browser, url }) {
 
   // Keeps the next change by this player, or the next few, on its way until the returned function is called.
   // Its "sent" is done as soon as the player has sent the first one.
-  function holdWrite(id, count = 1) {
+  function holdWrite(id, count = 1) { return holdRequest(id, "change", count); }
+  // The same for the next look at the room, which then shows the room as it is when the function is called.
+  function holdRead(id) { return holdRequest(id, "read", 1); }
+  function holdRequest(id, kind, count) {
     let release, onSent;
     const wait = new Promise(resolve => { release = resolve; });
     release.sent = new Promise(resolve => { onSent = resolve; });
-    held.set(id, { wait, onSent, count });
+    held.set(`${kind} ${id}`, { wait, onSent, count });
     return release;
   }
-  function delivery(id) {
-    const write = held.get(id);
-    if (!write) return;
-    if (!--write.count) held.delete(id);
-    write.onSent();
-    return write.wait;
+  function delivery(id, kind = "change") {
+    const request = held.get(`${kind} ${id}`);
+    if (!request) return;
+    if (!--request.count) held.delete(`${kind} ${id}`);
+    request.onSent();
+    return request.wait;
   }
 
   // Makes the next change by this player at once, but keeps the answer to it until the returned function is called.
-  // The same goes for the next "read" of the room or the next "match", the request for a Quick Game.
+  // The same goes for the next "read" of the room, the next look at the own place in the "queue" or the next
+  // "match", the request for a Quick Game.
   // Its "ready" is done as soon as the answer waits.
   function holdAnswer(id, kind = "change") {
     let release, onReady;
@@ -181,6 +185,12 @@ export function createTown({ browser, url }) {
     for (const player of [rival.user_id, id]) changeEntry(player, { room_code: room.code, matched_at: created_at });
     return room;
   }
+  // Like cancel_quick_match: it is too late for a player who has been matched already.
+  function cancelMatch(id) {
+    if (town.queue.get(id)?.room_code) return room;
+    town.queue.delete(id);
+    return null;
+  }
   function changeEntry(id, values) {
     const entry = { ...town.queue.get(id), ...values };
     town.queue.set(id, entry);
@@ -256,6 +266,7 @@ export function createTown({ browser, url }) {
       else if (pathname === "/rest/v1/duel_rooms") {
         const sent = request.postDataJSON();
         if (request.method() === "PATCH") { await writeTogether(); if (!sent.guest_id) await delivery(id); }
+        if (request.method() === "GET") await delivery(id, "read");
         if (request.method() === "POST") room = { guest_id: null, created_at: new Date().toISOString(), ...sent, code: "ABC234" };
         const found = request.method() === "PATCH" ? matches(searchParams) : Boolean(room);
         if (request.method() === "PATCH" && found) { room = { ...room, ...sent }; sendRoom(); }
@@ -284,10 +295,11 @@ export function createTown({ browser, url }) {
         json = matchPlayers(id, request.postDataJSON().p_mode);
         await answer(id, "match");
       }
-      else if (pathname === "/rest/v1/rpc/cancel_quick_match") { town.queue.delete(id); json = null; }
+      else if (pathname === "/rest/v1/rpc/cancel_quick_match") json = cancelMatch(id);
       else if (pathname === "/rest/v1/quick_match_queue") {
         if (town.queueFails) { status = 400; json = { message: "The queue is closed." }; }
         else json = town.queue.has(id) ? [town.queue.get(id)] : [];
+        await answer(id, "queue");
       }
       return route.fulfill({ status, headers, contentType: "application/json", body: JSON.stringify(json) });
     });

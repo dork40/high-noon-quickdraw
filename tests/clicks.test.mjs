@@ -33,8 +33,11 @@ async function play(mode) {
   await page.click("#start-ai-duel");
   await page.click("#shot-button");
 }
+// Finds and measures in one go. boundingBox() asks the page twice, and gets nothing when a redraw
+// replaces the element in between.
+const measure = selector => page.evaluate(selector => document.querySelector(selector).getBoundingClientRect().toJSON(), selector);
 async function press(selector, ms) {
-  const box = await page.locator(selector).first().boundingBox();
+  const box = await measure(selector);
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await page.waitForTimeout(ms);
@@ -49,7 +52,7 @@ test("a sign chosen with a slow click counts", async () => {
 
 test("a click beside the bottles costs points, however long it is held", async () => {
   await play("bottle-shot");
-  const range = await page.locator(".bottle-range").boundingBox();
+  const range = await measure(".bottle-range");
   for (let shot = 1; shot <= 3; shot++) {
     await page.mouse.move(range.x + 4, range.y + 4);
     await page.mouse.down();
