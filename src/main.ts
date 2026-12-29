@@ -411,7 +411,22 @@ function keepRoomForm() {
   };
 }
 
+// The room can end a live game under the page: the rival leaves, the host closes the room or starts a
+// rematch. The lobby shows what is left of it then. A game against Ash beside an open room stays.
+let inLiveGame = false;
+const rivalLeftNotice = "Your rival left the room. Share the code again to fill the seat.";
+function leaveEndedGame() {
+  const live = page === "game" && multiplayerRoom?.status === "playing" && Boolean(multiplayerRoom.roundState.round);
+  if (inLiveGame && !live && page === "game") {
+    clearTimers();
+    page = "multiplayer";
+    if (multiplayerRoom && !multiplayerRoom.guestId) multiplayerNotice = rivalLeftNotice;
+  }
+  inLiveGame = live;
+}
+
 function render() {
+  leaveEndedGame();
   const restoreRoomForm = keepRoomForm();
   const typedWord = root.querySelector<HTMLInputElement>("#word-input")?.value;
   root.innerHTML = page === "home" ? homeView() : page === "mode-select" ? modeSelectView() : page === "game" ? gameView() : page === "multiplayer" ? multiplayerView() : page === "profile" ? profileView() : howToView();
@@ -553,6 +568,7 @@ function listenToRoom() {
     if (session !== multiplayerSession) return;
     multiplayerRoom = nextRoom;
     if (!nextRoom) multiplayerNotice = "The host left the room.";
+    else if (nextRoom.guestId && multiplayerNotice === rivalLeftNotice) multiplayerNotice = "";
     if (nextRoom?.status === "ready" && canStartMultiplayerRound(nextRoom)) void startMultiplayerRound();
     if (nextRoom?.status === "playing" && nextRoom.roundState.round) {
       const finished = nextRoom.roundState.round;
