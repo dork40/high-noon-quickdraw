@@ -57,6 +57,8 @@ let client: SupabaseClient | null = null;
 let clientLoading: Promise<SupabaseClient> | undefined;
 let room: Room | null = null;
 let channel: RealtimeChannel | null = null;
+// The code of the room that Quick Game found.
+let matchedCode = "";
 let quickMatchChannel: RealtimeChannel | null = null;
 let localUserId: string | null = null;
 let peer: RTCPeerConnection | null = null;
@@ -364,6 +366,8 @@ export const multiplayer: MultiplayerService = {
       if (departingRoom.hostId === id) {
         const { error } = await supabase.from("duel_rooms").delete().eq("code", departingRoom.code);
         if (error) throw explain(error);
+        // Without the room both players wait in the queue again, but this one wants to leave.
+        if (departingRoom.code === matchedCode) await supabase.rpc("cancel_quick_match");
       } else if (departingRoom.guestId === id && room) {
         const { error } = await supabase.rpc("leave_duel_room", { p_code: departingRoom.code });
         // PGRST202: the database was set up before this function was added to the README.
@@ -436,7 +440,7 @@ export const multiplayer: MultiplayerService = {
     return () => { channel?.unsubscribe(); channel = null; closePeer(); };
   },
 
-  enterRoom(next) { room = next; },
+  enterRoom(next) { room = next; matchedCode = next.code; },
 
   async requestQuickMatch(mode) {
     await userId();

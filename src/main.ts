@@ -31,6 +31,8 @@ let quickMatchStatus: "idle" | "searching" | "matched" | "error" = "idle";
 let quickMatchNotice = "";
 let quickMatchStartedAt: number | undefined;
 let quickMatchTimer: number | undefined;
+// The match the host has closed. A late answer must not bring it back.
+let closedMatch = "";
 let stopQuickMatchSubscription: (() => void) | undefined;
 let multiplayerActionBusy = false;
 let sharedStartPending = false;
@@ -45,7 +47,7 @@ let seriesPlayerWins = 0;
 let seriesOpponentWins = 0;
 // Rock Paper Scissors counts its wins in the same place, so remember whose they are.
 let seriesScoreMode: GameMode | undefined;
-// The rounds of that match so far. Another game may be played before it goes on.
+// The finished rounds of that match, ties included. Another game may be played before it goes on.
 let seriesRounds = 0;
 // The game against Ash that round.number counts.
 let numberedMode: GameMode | undefined;
@@ -90,6 +92,9 @@ function recordResult(gameMode: GameMode, outcome: "win" | "loss", reactionMs?: 
   updateTitleAndBadges(); saveStats(); saveProfile();
 }
 function clearTimers() { window.clearTimeout(drawTimer); window.clearTimeout(opponentTimer); drawTimer = undefined; opponentTimer = undefined; }
+function resetSeriesScore() { seriesPlayerWins = 0; seriesOpponentWins = 0; seriesRounds = 0; }
+// A round that is left before it ends does not count.
+function countSeriesRound() { if (mode === seriesScoreMode) seriesRounds = round.number; }
 function nav(next: Page) {
   clearTimers();
   const keepRoom = next === "multiplayer" || (next === "game" && multiplayerRoom?.status === "playing");
@@ -103,9 +108,7 @@ function nav(next: Page) {
   if (next === "game" && solo) {
     if (mode === "showdown-series" || mode === "rock-paper-scissors") {
       if (seriesScoreMode !== mode || seriesPlayerWins === 3 || seriesOpponentWins === 3) {
-        seriesPlayerWins = 0;
-        seriesOpponentWins = 0;
-        seriesRounds = 0;
+        resetSeriesScore();
       }
       seriesScoreMode = mode;
       round = { ...round, number: seriesRounds };
@@ -144,7 +147,7 @@ function seriesHud(gameMode: DirectGameMode, playerWins: number, rivalWins: numb
 function showdownPresentationView() {
   const reveal = seriesPresentation === "reveal" && seriesNextMode;
   const seconds = reveal && seriesRevealEndsAt ? Math.max(0, Math.ceil((seriesRevealEndsAt - Date.now()) / 1000)) : 0;
-  return layout(`<section class="series-stage" data-stage="${reveal ? "reveal" : "intro"}"><p class="eyebrow">THE FIVE-ROUND GAUNTLET</p><div class="series-stage-mark">HN</div><h1>${reveal ? seriesModeName(seriesNextMode!) : "SHOWDOWN<br>SERIES"}</h1><p>${reveal ? "The next test has been drawn from the deck. Steel yourself." : "Five frontier tests. One champion. First gunslinger to three round wins owns the street."}</p>${reveal ? `<div class="series-countdown"><b>${seconds}</b><span>ROUND ${String(seriesPlayerWins + seriesOpponentWins + 1).padStart(2, "0")} BEGINS</span></div>` : `<button id="series-begin" class="primary">DEAL THE ${seriesPlayerWins + seriesOpponentWins ? "NEXT" : "FIRST"} ROUND</button>`}<div class="series-stage-score"><span>YOU <b>${seriesPlayerWins}</b></span><i>FIRST TO 3</i><span>ASH <b>${seriesOpponentWins}</b></span></div></section>`);
+  return layout(`<section class="series-stage" data-stage="${reveal ? "reveal" : "intro"}"><p class="eyebrow">THE FIVE-ROUND GAUNTLET</p><div class="series-stage-mark">HN</div><h1>${reveal ? seriesModeName(seriesNextMode!) : "SHOWDOWN<br>SERIES"}</h1><p>${reveal ? "The next test has been drawn from the deck. Steel yourself." : "Five frontier tests. One champion. First gunslinger to three round wins owns the street."}</p>${reveal ? `<div class="series-countdown"><b>${seconds}</b><span>ROUND ${String(seriesRounds + 1).padStart(2, "0")} BEGINS</span></div>` : `<button id="series-begin" class="primary">DEAL THE ${seriesRounds ? "NEXT" : "FIRST"} ROUND</button>`}<div class="series-stage-score"><span>YOU <b>${seriesPlayerWins}</b></span><i>FIRST TO 3</i><span>ASH <b>${seriesOpponentWins}</b></span></div></section>`);
 }
 function seriesChampionView(won: boolean, multiplayer = false, canRematch = true, playerWins = seriesPlayerWins, rivalWins = seriesOpponentWins) {
   const rival = multiplayer ? "YOUR RIVAL" : "ASH MERCER";
@@ -566,8 +569,9 @@ function listenToRoom() {
   let channelNotice = "";
   stopRoomSubscription = multiplayer.subscribeToRoom(nextRoom => {
     if (session !== multiplayerSession) return;
+    const closedCode = nextRoom ? "" : multiplayerRoom?.code ?? "";
     multiplayerRoom = nextRoom;
-    if (!nextRoom) multiplayerNotice = "The host left the room.";
+    if (!nextRoom) { multiplayerNotice = "The host left the room."; resumeQuickMatch(closedCode); }
     else if (nextRoom.guestId && multiplayerNotice === rivalLeftNotice) multiplayerNotice = "";
     if (nextRoom?.status === "ready" && canStartMultiplayerRound(nextRoom)) void startMultiplayerRound();
     if (nextRoom?.status === "playing" && nextRoom.roundState.round) {
@@ -634,7 +638,7 @@ function leaveRoom() {
 function acceptQuickMatch(nextRoom: Room) {
   // The search, the regular check and the queue can all bring the match. Only the first one counts,
   // because the room has gone on since then.
-  if (quickMatchStatus === "matched") return;
+  if (quickMatchStatus === "matched" || nextRoom.code === closedMatch) return;
   multiplayer.enterRoom(nextRoom);
   multiplayerRoom = nextRoom;
   quickMatchStatus = "matched";
@@ -644,6 +648,20 @@ function acceptQuickMatch(nextRoom: Room) {
   stopQuickMatchSubscription?.();
   stopQuickMatchSubscription = undefined;
   listenToRoom();
+}
+// The queue still has a player whose rival closed the room, so somebody else can be matched with him.
+function resumeQuickMatch(code: string) {
+  if (quickMatchStatus !== "matched") return;
+  closedMatch = code;
+  quickMatchStatus = "idle";
+  quickMatchNotice = "";
+  void restoreQuickMatch();
+}
+function followQuickMatch() {
+  window.clearInterval(quickMatchTimer);
+  quickMatchTimer = window.setInterval(() => { if (page === "multiplayer" && quickMatchStatus === "searching") updateSearchTime(); }, 1_000);
+  stopQuickMatchSubscription?.();
+  stopQuickMatchSubscription = multiplayer.subscribeToQuickMatch(nextRoom => { acceptQuickMatch(nextRoom); if (page === "multiplayer") render(); }, message => { quickMatchStatus = "error"; quickMatchNotice = message; if (page === "multiplayer") render(); });
 }
 async function restoreQuickMatch() {
   const hasRoom = () => Boolean(multiplayerRoom) || quickMatchStatus === "matched";
@@ -657,11 +675,7 @@ async function restoreQuickMatch() {
     quickMatchStatus = "searching";
     quickMatchStartedAt ??= Date.now();
     quickMatchNotice = "Search restored. Looking for a gunslinger in your selected mode...";
-    if (!stopQuickMatchSubscription) {
-      stopQuickMatchSubscription = multiplayer.subscribeToQuickMatch(acceptQuickMatch, message => {
-        quickMatchStatus = "error"; quickMatchNotice = message; if (page === "multiplayer") render();
-      });
-    }
+    if (!stopQuickMatchSubscription) followQuickMatch();
     if (page === "multiplayer") render();
   } catch (error) {
     quickMatchStatus = "error";
@@ -675,10 +689,7 @@ function startQuickMatch() {
     try {
       multiplayerUserId = await multiplayer.authenticate();
       quickMatchStatus = "searching"; quickMatchStartedAt = Date.now(); quickMatchNotice = "";
-      window.clearInterval(quickMatchTimer);
-      quickMatchTimer = window.setInterval(() => { if (page === "multiplayer" && quickMatchStatus === "searching") updateSearchTime(); }, 1_000);
-      stopQuickMatchSubscription?.();
-      stopQuickMatchSubscription = multiplayer.subscribeToQuickMatch(nextRoom => { acceptQuickMatch(nextRoom); if (page === "multiplayer") render(); }, message => { quickMatchStatus = "error"; quickMatchNotice = message; if (page === "multiplayer") render(); });
+      followQuickMatch();
       const nextRoom = await multiplayer.requestQuickMatch(quickMatchMode);
       if (nextRoom) acceptQuickMatch(nextRoom);
     } catch (error) {
@@ -920,13 +931,12 @@ async function submitBottleScore() {
 function beginRound() {
   tracePoints = [];
   if ((mode === "showdown-series" || mode === "rock-paper-scissors") && (seriesPlayerWins === 3 || seriesOpponentWins === 3)) {
-    seriesPlayerWins = 0; seriesOpponentWins = 0;
+    resetSeriesScore();
     if (mode === "rock-paper-scissors") round = { number: 0, mode: "rock-paper-scissors", phase: "menu" };
   }
   const selectedMode: DirectGameMode | "ghost-challenge" = mode === "showdown-series" ? seriesNextMode ?? seriesModes[Math.floor(Math.random() * seriesModes.length)]! : mode as DirectGameMode | "ghost-challenge";
   seriesNextMode = undefined;
   const number = round.number + 1;
-  if (mode === seriesScoreMode) seriesRounds = number;
   if (selectedMode === "rock-paper-scissors") {
     const decisionEndsAt = Date.now() + rpsDecisionMs;
     round = { number, mode: "rock-paper-scissors", phase: "choosing", decisionEndsAt };
@@ -992,8 +1002,7 @@ function startSeriesRound() {
 }
 function rematchSeries() {
   clearTimers();
-  seriesPlayerWins = 0;
-  seriesOpponentWins = 0;
+  resetSeriesScore();
   round = { number: 0, mode: "original-quick-draw", phase: "menu" };
   seriesPresentation = "intro";
   seriesNextMode = undefined;
@@ -1016,6 +1025,7 @@ function chooseRps(choice: RpsChoice) {
 }
 function finishRps(result: DuelResult) {
   clearTimers();
+  countSeriesRound();
   if (result.outcome === "win") { recordResult("rock-paper-scissors", "win"); seriesPlayerWins++; } else if (result.outcome === "loss") { recordResult("rock-paper-scissors", "loss"); seriesOpponentWins++; }
   round = { ...round, phase: "result", result } as Round;
   playSound(result.outcome === "win" ? "win" : result.outcome === "loss" ? "loss" : "click"); render();
@@ -1030,6 +1040,7 @@ async function sendRpsChoice(choice: RpsChoice) {
   finally { if (session === multiplayerSession) { multiplayerActionBusy = false; render(); } }
 }
 function finishTrail(result: { score: number; progress: number; accuracy: number }) {
+  countSeriesRound();
   const opponentScore = aiTrailScore(aiDifficulty);
   const won = result.score >= opponentScore;
   recordResult(round.mode, won ? "win" : "loss");
@@ -1041,6 +1052,7 @@ function finishTrail(result: { score: number; progress: number; accuracy: number
 }
 function finishBottleRound() {
   if (round.mode !== "bottle-shot") return;
+  countSeriesRound();
   const opponentScore = aiBottleScore(aiDifficulty);
   const won = bottleScoreTotal >= opponentScore;
   recordResult("bottle-shot", won ? "win" : "loss");
@@ -1076,6 +1088,7 @@ function submitWord() {
 }
 function finish(result: DuelResult) {
   clearTimers();
+  countSeriesRound();
   recordResult(round.mode, result.outcome === "win" ? "win" : "loss", result.outcome === "win" ? result.reactionMs : undefined);
   if (mode === "showdown-series") { if (result.outcome === "win") seriesPlayerWins++; else seriesOpponentWins++; }
   saveStats();
