@@ -21,6 +21,7 @@ type QuickMatchQueueRow = {
 };
 
 export class MultiplayerError extends Error {}
+class RoomClosedError extends MultiplayerError { constructor() { super("The host left the room."); } }
 
 export interface MultiplayerService {
   isConfigured(): boolean;
@@ -241,7 +242,7 @@ function takeRoom(next: Room) {
 // asked: how many updates had come when the request was sent. An answer that looks like one of the
 // updates before the newest is older than that one. Returns the room that counts now.
 function takeAnswer(row: RoomRow, asked: number): Room {
-  if (room?.code !== row.code) throw new MultiplayerError("The host left the room.");
+  if (room?.code !== row.code) throw new RoomClosedError();
   const answer = mapRoom(row);
   if (!updates.slice(Math.max(0, asked - 1), -1).some(update => sameRoom(update, answer))) takeRoom(answer);
   return room;
@@ -289,8 +290,9 @@ async function changeRoom(change: (room: Room) => Partial<RoomRow> | null) {
   const supabase = await requireClient();
   for (let attempt = 0; attempt < 5; attempt++) {
     const asked = updates.length;
-    const { data, error } = await supabase.from("duel_rooms").select().eq("code", code).single<RoomRow>();
+    const { data, error } = await supabase.from("duel_rooms").select().eq("code", code).maybeSingle<RoomRow>();
     if (error) throw explain(error);
+    if (!data) throw new RoomClosedError();
     const values = change(mapRoom(data));
     if (!values) return takeAnswer(data, asked);
     const { data: written, error: writeError } = await supabase.from("duel_rooms").update(values).eq("code", code)
@@ -361,9 +363,10 @@ export const multiplayer: MultiplayerService = {
       if (departingRoom.hostId === id) {
         const { error } = await supabase.from("duel_rooms").delete().eq("code", departingRoom.code);
         if (error) throw explain(error);
-      } else if (departingRoom.guestId === id) {
-        const { error } = await supabase.from("duel_rooms").update({ guest_id: null, status: "lobby", round_state: { ...departingRoom.roundState, guestReady: false } }).eq("code", departingRoom.code).eq("guest_id", id);
-        if (error) throw explain(error);
+      } else if (departingRoom.guestId === id && room) {
+        await changeRoom(current => current.guestId === id ? { guest_id: null, status: "lobby", round_state: { ...current.roundState, guestReady: false } } : null)
+          // The host was faster and has closed the room, so there is no seat to give back.
+          .catch(error => { if (!(error instanceof RoomClosedError)) throw error; });
       }
     } finally {
       // Local state must not retain a departed room when the remote cleanup fails.

@@ -49,6 +49,7 @@ export function createTown({ browser, url }) {
 
   // The filters on the round, such as round_state->round->winner=is.null, or on the whole state.
   function matches(query) {
+    if (!room) return false;
     const state = query.get("round_state");
     if (state && !isDeepStrictEqual(JSON.parse(state.replace(/^eq\./, "")), room.round_state)) return false;
     return [...query].filter(([name]) => name.startsWith("round_state->")).every(([name, wanted]) => {
@@ -186,10 +187,14 @@ export function createTown({ browser, url }) {
         const sent = request.postDataJSON();
         if (request.method() === "PATCH") { await writeTogether(); if (!sent.guest_id) await delivery(id); }
         if (request.method() === "POST") room = { guest_id: null, created_at: new Date().toISOString(), ...sent, code: "ABC234" };
-        const found = request.method() !== "PATCH" || matches(searchParams);
+        const found = request.method() === "PATCH" ? matches(searchParams) : Boolean(room);
         if (request.method() === "PATCH" && found) { room = { ...room, ...sent }; sendRoom(); }
-        if (request.method() === "DELETE") sendRoom("DELETE");
-        json = request.headers().accept?.includes("pgrst.object") ? room : found ? [room] : [];
+        if (request.method() === "DELETE") { sendRoom("DELETE"); room = undefined; }
+        json = found ? [room] : [];
+        if (request.headers().accept?.includes("pgrst.object")) {
+          if (room) json = room;
+          else { status = 406; json = { code: "PGRST116", message: "Cannot coerce the result to a single JSON object" }; }
+        }
         if (request.method() === "GET") await readTogether();
         if (request.method() === "PATCH" && found) await answer(id);
       }
