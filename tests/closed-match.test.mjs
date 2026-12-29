@@ -1,5 +1,5 @@
-// The host closes the room of a Quick Game. The database keeps the guest in the queue then, so his
-// search goes on, and the host, who wanted to leave, does not wait there any longer.
+// The host closes the room of a Quick Game. The guest never had a place in the queue, so his page asks
+// for a rival again, and the host, who wanted to leave, does not wait there any longer.
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, test } from "node:test";
 import { createTown, ids, startGame } from "./town.mjs";
@@ -32,6 +32,16 @@ async function closeRoom() {
   await host.click("#leave-room:enabled");
   await host.waitForSelector("#create-room:enabled");
 }
+// The guest waits in the queue, and the host is out of it.
+async function settled(player) {
+  for (let left = 40; left && [...town.queue.keys()].join() !== ids.guest; left--) await player.waitForTimeout(50);
+  assert.deepEqual([...town.queue.values()].map(({ user_id, room_code }) => [user_id, room_code]), [[ids.guest, null]]);
+}
+async function openThird() {
+  third = await town.openPlayer(ids.third);
+  await search(third);
+  await status(third, "searching");
+}
 async function readyUp(first, second) {
   await first.click("#ready-room:enabled");
   await second.waitForFunction(() => document.querySelector(".slots small").textContent === "READY");
@@ -51,9 +61,12 @@ test("the guest is searching again after the host has closed the room", async ()
 test("the next player who searches meets the guest and not the host who left", async () => {
   await match();
   await closeRoom();
+  await status(guest, "searching");
+  await settled(guest);
   third = await town.openPlayer(ids.third);
   await search(third);
-  for (const player of [guest, third]) await inRoom(player, "QCK235");
+  await third.waitForSelector("#ready-room:enabled", { timeout: 6000 });
+  for (const player of [guest, third]) await inRoom(player, town.room().code);
   assert.deepEqual([town.room().host_id, town.room().guest_id], [ids.guest, ids.third]);
   await readyUp(guest, third);
   for (const player of [guest, third]) await player.waitForSelector(".rps-game", { timeout: 8000 });
@@ -75,6 +88,7 @@ test("the guest can end the search that goes on", async () => {
   await match();
   await closeRoom();
   await status(guest, "searching");
+  await settled(guest);
   await guest.click("#cancel-search:enabled");
   await status(guest, "idle");
   assert.equal(town.queue.has(ids.guest), false);
@@ -122,5 +136,110 @@ test("nobody searches after a private room was closed", async () => {
   await guest.waitForSelector("#create-room:enabled");
   await guest.waitForTimeout(600);
   await status(guest, "idle");
+  assert.deepEqual(town.errors, []);
+});
+
+test("the guest meets a player who is already waiting, and they play a round", async () => {
+  await match();
+  await readyUp(host, guest);
+  await guest.click('[data-rps-choice="rock"]:enabled', { timeout: 8000 });
+  await openThird();
+  await host.click('[data-page="multiplayer"]');
+  await closeRoom();
+  await third.waitForSelector("#ready-room:enabled", { timeout: 6000 });
+  for (const player of [guest, third]) await inRoom(player, town.room().code);
+  assert.deepEqual([town.room().host_id, town.room().guest_id], [ids.third, ids.guest]);
+  await readyUp(third, guest);
+  for (const player of [guest, third]) await player.click('[data-rps-choice="paper"]:enabled', { timeout: 8000 });
+  for (const player of [guest, third]) await player.waitForSelector(".result-panel", { timeout: 6000 });
+  assert.deepEqual(town.errors, []);
+});
+
+test("the guest does not stay in a room with the host who is just leaving", async () => {
+  await match();
+  const release = town.holdCancel(ids.host);
+  await host.click("#leave-room:enabled");
+  // The host still stands in the queue, so the guest is matched with him once more.
+  await release.sent;
+  await inRoom(guest, "QCK235");
+  release();
+  await host.waitForSelector("#create-room:enabled");
+  await status(guest, "searching");
+  await settled(guest);
+  assert.equal(town.room(), undefined);
+  assert.deepEqual(town.errors, []);
+});
+
+test("CANCEL SEARCH counts although the new search is still on its way", async () => {
+  await match();
+  const release = town.holdSearch(ids.guest);
+  await closeRoom();
+  await release.sent;
+  await guest.click("#cancel-search:enabled");
+  await guest.waitForTimeout(500);
+  release();
+  await status(guest, "idle");
+  await guest.waitForSelector("#quick-game:enabled");
+  assert.deepEqual([...town.queue.keys()], []);
+  assert.deepEqual(town.errors, []);
+});
+
+test("a match that is made before CANCEL SEARCH counts", async () => {
+  await match();
+  const release = town.holdSearch(ids.guest);
+  await closeRoom();
+  await release.sent;
+  await openThird();
+  await guest.click("#cancel-search:enabled");
+  release();
+  for (const player of [guest, third]) await inRoom(player, "QCK235");
+  assert.deepEqual(town.errors, []);
+});
+
+test("a private room ends the new search although it is still on its way", async () => {
+  await match();
+  const release = town.holdSearch(ids.guest);
+  await closeRoom();
+  await release.sent;
+  await guest.click("#create-room:enabled");
+  await guest.waitForTimeout(500);
+  release();
+  await inRoom(guest, "ABC234");
+  assert.deepEqual([...town.queue.keys()], []);
+  assert.deepEqual(town.errors, []);
+});
+
+test("the guest who leaves in the same moment as the host does not search", async () => {
+  await match();
+  const release = town.holdWrite(ids.guest);
+  await guest.click("#leave-room:enabled");
+  await release.sent;
+  await closeRoom();
+  await guest.waitForTimeout(500);
+  release();
+  await guest.waitForSelector("#create-room:enabled");
+  await guest.waitForTimeout(500);
+  await status(guest, "idle");
+  assert.equal(await guest.locator(".lobby-message").innerText(), "You left the room.");
+  assert.deepEqual([...town.queue.keys()], []);
+  assert.deepEqual(town.errors, []);
+});
+
+test("the guest searches once although he looks at another page meanwhile", async () => {
+  await match();
+  let searches = 0;
+  guest.on("request", request => { if (request.method() === "POST" && request.url().endsWith("/request_quick_match")) searches++; });
+  const release = town.holdSearch(ids.guest);
+  await closeRoom();
+  await release.sent;
+  await guest.click('nav [data-page="profile"]');
+  await guest.click('nav [data-page="multiplayer"]');
+  await guest.waitForTimeout(500);
+  release();
+  await status(guest, "searching");
+  await settled(guest);
+  await search(host);
+  for (const player of [host, guest]) await inRoom(player, "QCK235");
+  assert.equal(searches, 1);
   assert.deepEqual(town.errors, []);
 });

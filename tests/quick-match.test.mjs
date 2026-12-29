@@ -76,15 +76,16 @@ test("the own private room goes on when a late check brings the room of a match 
   assert.deepEqual(town.errors, []);
 });
 
-test("the rival stays ready when the answer to the search comes after the match", async () => {
+test("the rival who was ready before the answer to the search has come stays ready", async () => {
   await openPlayers();
   await search(host);
   await host.waitForSelector('.quick-match[data-searching="true"]');
   const release = town.holdAnswer(ids.guest, "match");
   await search(guest);
-  for (const player of [host, guest]) await matched(player);
+  await release.ready;
+  await matched(host);
   await host.click("#ready-room:enabled");
-  await lamps(guest, "READY,WAITING");
+  await lamps(host, "READY,WAITING");
   release();
   await guest.waitForSelector("#ready-room:enabled");
   await settle();
@@ -92,18 +93,20 @@ test("the rival stays ready when the answer to the search comes after the match"
   assert.deepEqual(town.errors, []);
 });
 
-test("a late answer to the search does not bring back a room that the host has closed", async () => {
+test("the guest goes on searching when the host has closed the room before the answer has come", async () => {
   await openPlayers();
   await search(host);
   await host.waitForSelector('.quick-match[data-searching="true"]');
   const release = town.holdAnswer(ids.guest, "match");
   await search(guest);
-  for (const player of [host, guest]) await matched(player);
+  await release.ready;
+  await matched(host);
   await host.click("#leave-room:enabled");
-  await guest.waitForSelector("#create-room");
+  await host.waitForSelector("#create-room:enabled");
   release();
-  await guest.waitForSelector("#create-room:enabled");
+  await guest.waitForSelector('.quick-match-status[data-status="searching"]');
   await settle();
-  assert.equal(await guest.locator("#create-room").count(), 1);
+  assert.equal(await guest.locator("#create-room:enabled").count(), 1);
+  assert.deepEqual([...town.queue.keys()], [ids.guest]);
   assert.deepEqual(town.errors, []);
 });
