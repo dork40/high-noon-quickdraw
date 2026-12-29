@@ -2,7 +2,7 @@ import "./style.css";
 import { aiBottleScore, aiRpsChoice, bottleMissPenalty, bottleRoundMs, bottleScore, bottleTargetMs, bottlesPerWave, createBottleSchedule, createRoundTiming, falseStart, ghostStarterTargetMs, randomBetween, randomDuelWord, resolveRps, resolveShot, rpsDecisionMs, settings } from "./game/rules";
 import { isMuted, loadMuted, playSound, toggleMuted } from "./game/audio";
 import { aiTrailScore, createTrail, isValidTrailScore, scoreTrail, type TrailPoint } from "./game/trail";
-import { multiplayer, priorRound, roundControllerId } from "./services/multiplayer";
+import { multiplayer, priorRound, rivalLeftNotice, roundControllerId } from "./services/multiplayer";
 import { authority } from "./services/authority";
 import type { AiDifficulty, DuelResult, DirectGameMode, GameMode, LocalModeStats, MultiplayerGameMode, MultiplayerRound, PlayerProfile, Room, Round, RpsChoice } from "./types";
 
@@ -417,7 +417,6 @@ function keepRoomForm() {
 // The room can end a live game under the page: the rival leaves, the host closes the room or starts a
 // rematch. The lobby shows what is left of it then. A game against Ash beside an open room stays.
 let inLiveGame = false;
-const rivalLeftNotice = "Your rival left the room. Share the code again to fill the seat.";
 function leaveEndedGame() {
   const live = page === "game" && multiplayerRoom?.status === "playing" && Boolean(multiplayerRoom.roundState.round);
   if (inLiveGame && !live && page === "game") {
