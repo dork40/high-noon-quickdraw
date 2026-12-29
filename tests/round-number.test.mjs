@@ -79,3 +79,59 @@ test("a match left halfway keeps its round number while another game is played",
   await page.click("#shot-button");
   assert.equal(await roundNumber(), 3);
 });
+
+const announced = async () => Number((await page.locator(".series-countdown span").innerText()).match(/ROUND (\d+)/)[1]);
+// Deals a round of the series and compares the announcement with the strip above the game.
+async function dealtRound() {
+  await setTest(rockPaperScissors);
+  await page.click("#series-begin, #result-rematch");
+  const number = await announced();
+  await page.waitForSelector("[data-rps-choice]:enabled", { timeout: 6000 });
+  assert.equal(await seriesRound(), number);
+  return number;
+}
+
+test("a series round that is left before it ends does not count", async () => {
+  await choose("showdown-series");
+  assert.equal(await dealtRound(), 1);
+  await choose("showdown-series");
+  assert.equal(await dealtRound(), 1);
+  await page.click('[data-rps-choice="rock"]');
+  await page.waitForSelector("#result-rematch");
+  assert.equal(await dealtRound(), 2);
+  await choose("showdown-series");
+  assert.equal(await dealtRound(), 2);
+});
+
+test("a tie counts as a round in the announcement too", async () => {
+  await choose("showdown-series");
+  assert.equal(await dealtRound(), 1);
+  // Ash shows scissors when the deck is on Rock Paper Scissors.
+  await page.click('[data-rps-choice="scissors"]');
+  await page.waitForSelector("#result-rematch");
+  assert.equal(await dealtRound(), 2);
+});
+
+test("a new series begins with round one after a look at another page", async () => {
+  await choose("showdown-series");
+  for (let round = 1; round <= 3; round++) {
+    assert.equal(await dealtRound(), round);
+    await page.click('[data-rps-choice="rock"]');
+    if (round < 3) await page.waitForSelector("#result-rematch");
+  }
+  await page.click("#series-rematch");
+  await page.waitForSelector("#series-begin");
+  await choose("showdown-series");
+  assert.equal(await dealtRound(), 1);
+});
+
+test("a round of a match that is left before it ends does not count", async () => {
+  await choose("rock-paper-scissors");
+  await page.click("#shot-button");
+  await page.click('[data-rps-choice="paper"]');
+  await page.click("#shot-button");
+  assert.equal(await roundNumber(), 2);
+  await choose("rock-paper-scissors");
+  await page.click("#shot-button");
+  assert.equal(await roundNumber(), 2);
+});
