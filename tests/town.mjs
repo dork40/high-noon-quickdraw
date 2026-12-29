@@ -98,15 +98,20 @@ export function createTown({ browser, url }) {
   }
 
   // Makes the next change by this player at once, but keeps the answer to it until the returned function is called.
-  function holdAnswer(id) {
-    let release;
-    heldAnswer = { id, wait: new Promise(resolve => { release = resolve; }) };
+  // The same goes for the next "read" of the room or the next "match", the request for a Quick Game.
+  // Its "ready" is done as soon as the answer waits.
+  function holdAnswer(id, kind = "change") {
+    let release, onReady;
+    const wait = new Promise(resolve => { release = resolve; });
+    release.ready = new Promise(resolve => { onReady = resolve; });
+    heldAnswer = { id, kind, wait, onReady };
     return release;
   }
-  function answer(id) {
-    if (heldAnswer?.id !== id) return;
-    const { wait } = heldAnswer;
+  function answer(id, kind = "change") {
+    if (heldAnswer?.id !== id || heldAnswer.kind !== kind) return;
+    const { wait, onReady } = heldAnswer;
     heldAnswer = undefined;
+    onReady();
     return wait;
   }
 
@@ -121,15 +126,33 @@ export function createTown({ browser, url }) {
     };
   }
 
-  function sendRoom(type = "UPDATE") {
-    const columns = Object.keys(room).map(name => ({ name, type: name === "round_state" ? "jsonb" : "text" }));
-    for (const { socket, topic, id } of listeners) {
+  function sendRoom(type) { send("duel_rooms", room, listeners.filter(({ topic }) => topic.includes("duel-room-")), type); }
+  function send(table, record, to, type = "UPDATE") {
+    const columns = Object.keys(record).map(name => ({ name, type: name === "round_state" ? "jsonb" : "text" }));
+    for (const { socket, topic, id } of to) {
       const update = JSON.stringify([null, null, topic, "postgres_changes", {
-        ids: [1], data: { type, schema: "public", table: "duel_rooms", commit_timestamp: new Date().toISOString(), columns, record: room, old_record: {}, errors: null },
+        ids: [1], data: { type, schema: "public", table, commit_timestamp: new Date().toISOString(), columns, record, old_record: {}, errors: null },
       }]);
       if (heldUpdates?.id === id) heldUpdates.waiting.push(() => socket.send(update));
       else socket.send(update);
     }
+  }
+
+  // Like request_quick_match in the README: whoever waits for the same game gets a room with this player.
+  function matchPlayers(id, mode) {
+    const own = town.queue.get(id);
+    if (own?.room_code) return room;
+    const created_at = new Date().toISOString();
+    const rival = [...town.queue.values()].find(entry => entry.user_id !== id && entry.mode === mode && !entry.room_code);
+    town.queue.set(id, { user_id: id, mode, room_code: null, created_at, matched_at: null });
+    if (!rival) return null;
+    room = { code: "QCK234", host_id: rival.user_id, guest_id: id, mode, status: "lobby", round_state: { hostReady: false, guestReady: false }, created_at };
+    for (const player of [rival.user_id, id]) {
+      const entry = { ...town.queue.get(player), room_code: room.code, matched_at: created_at };
+      town.queue.set(player, entry);
+      send("quick_match_queue", entry, listeners.filter(({ topic }) => topic.endsWith(`quick-match-${player}`)));
+    }
+    return room;
   }
 
   // direct: with the direct connection between the browsers, but without a server outside.
@@ -171,7 +194,7 @@ export function createTown({ browser, url }) {
       let response = {};
       if (event === "phx_join") {
         response = { postgres_changes: payload.config.postgres_changes.map((change, index) => ({ id: index + 1, ...change })) };
-        if (topic.includes("duel-room-")) listeners.push({ socket, topic, id });
+        listeners.push({ socket, topic, id });
       }
       if (event === "phx_leave") listeners = listeners.filter(listener => listener.socket !== socket || listener.topic !== topic);
       socket.send(JSON.stringify([joinRef, ref, topic, "phx_reply", { status: "ok", response }]));
@@ -200,12 +223,12 @@ export function createTown({ browser, url }) {
           if (room) json = room;
           else { status = 406; json = { code: "PGRST116", message: "Cannot coerce the result to a single JSON object" }; }
         }
-        if (request.method() === "GET") await readTogether();
+        if (request.method() === "GET") { await readTogether(); await answer(id, "read"); }
         if (request.method() === "PATCH" && found) await answer(id);
       }
       else if (pathname === "/rest/v1/rpc/request_quick_match") {
-        town.queue.set(id, { user_id: id, mode: request.postDataJSON().p_mode, room_code: null, created_at: new Date().toISOString(), matched_at: null });
-        json = null;
+        json = matchPlayers(id, request.postDataJSON().p_mode);
+        await answer(id, "match");
       }
       else if (pathname === "/rest/v1/rpc/cancel_quick_match") { town.queue.delete(id); json = null; }
       else if (pathname === "/rest/v1/quick_match_queue") {

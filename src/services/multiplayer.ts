@@ -32,6 +32,8 @@ export interface MultiplayerService {
   setDisplayName(name: string): Promise<Room>;
   leaveRoom(): Promise<void>;
   subscribeToRoom(onRoom: (room: Room | null) => void, onError: (message: string) => void): () => void;
+  // Quick Game only finds rooms. The page may have one already when an answer comes, so it decides.
+  enterRoom(room: Room): void;
   requestQuickMatch(mode: MultiplayerGameMode): Promise<Room | null>;
   restoreQuickMatch(): Promise<{ mode: MultiplayerGameMode; room: Room | null } | null>;
   cancelQuickMatch(): Promise<Room | null>;
@@ -398,11 +400,13 @@ export const multiplayer: MultiplayerService = {
     return () => { channel?.unsubscribe(); channel = null; closePeer(); };
   },
 
+  enterRoom(next) { room = next; },
+
   async requestQuickMatch(mode) {
     await userId();
     const { data, error } = await (await requireClient()).rpc("request_quick_match", { p_mode: mode }).maybeSingle<RoomRow>();
     if (error) throw explain(error);
-    return data ? room = mapRoom(data) : null;
+    return data ? mapRoom(data) : null;
   },
 
   async restoreQuickMatch() {
@@ -414,14 +418,14 @@ export const multiplayer: MultiplayerService = {
     if (!entry.roomCode) return { mode: entry.mode, room: null };
     const { data: roomRow, error: roomError } = await (await requireClient()).from("duel_rooms").select().eq("code", entry.roomCode).maybeSingle<RoomRow>();
     if (roomError) throw explain(roomError);
-    return { mode: entry.mode, room: roomRow ? room = mapRoom(roomRow) : null };
+    return { mode: entry.mode, room: roomRow ? mapRoom(roomRow) : null };
   },
 
   async cancelQuickMatch() {
     await userId();
     const { data, error } = await (await requireClient()).rpc("cancel_quick_match").maybeSingle<RoomRow>();
     if (error) throw explain(error);
-    return data ? room = mapRoom(data) : null;
+    return data ? mapRoom(data) : null;
   },
 
   subscribeToQuickMatch(onMatch, onError) {
@@ -452,7 +456,7 @@ export const multiplayer: MultiplayerService = {
         if (!entry.roomCode) return;
         const { data, error } = await client.from("duel_rooms").select().eq("code", entry.roomCode).maybeSingle<RoomRow>();
         if (error) { onError(explain(error).message); return; }
-        if (active && data) { room = mapRoom(data); onMatch(room); }
+        if (active && data) onMatch(mapRoom(data));
       }).subscribe(status => {
         if (active && (status === "CHANNEL_ERROR" || status === "TIMED_OUT")) onError("Quick Game updates failed. Confirm Realtime is enabled for public.quick_match_queue.");
       });
