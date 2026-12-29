@@ -596,13 +596,31 @@ async function roomAction(action: () => Promise<void>) {
   try { await action(); } catch (error) { multiplayerNotice = error instanceof Error ? error.message : "Unable to update the room."; }
   finally { multiplayerBusy = false; if (page === "multiplayer" || page === "game") render(); }
 }
+// Nobody can wait in the Quick Game queue and sit in a private room, so the search ends first.
+function enterPrivateRoom(enter: () => Promise<void>) {
+  return roomAction(async () => {
+    // A search from an earlier visit may still be on its way to this page.
+    await restoring;
+    const searching = quickMatchStatus === "searching";
+    const startedAt = quickMatchStartedAt;
+    if (quickMatchStatus !== "idle") {
+      // After an error the queue may be out of reach. A private room does not need it.
+      try { await endQuickMatch(); } catch (error) { if (searching) throw error; stopQuickMatch(); }
+    }
+    if (multiplayerRoom) { multiplayerNotice = "Quick Game found a rival first. Leave this room to open or join a private one."; return; }
+    try { await enter(); } catch (error) {
+      if (searching && !multiplayerRoom) await searchQuickMatch(startedAt);
+      if (!multiplayerRoom) throw error;
+    }
+  });
+}
 function createRoom() {
   const selectedMode = root.querySelector<HTMLSelectElement>("#room-mode")?.value as MultiplayerGameMode | undefined;
-  return roomAction(async () => { multiplayerUserId = await multiplayer.authenticate(); multiplayerRoom = await multiplayer.createRoom(selectedMode); multiplayerRoom = await multiplayer.setDisplayName(profile.displayName); multiplayerNotice = `Room ${multiplayerRoom.code} created. Share the code with your opponent.`; listenToRoom(); });
+  return enterPrivateRoom(async () => { multiplayerUserId = await multiplayer.authenticate(); multiplayerRoom = await multiplayer.createRoom(selectedMode); multiplayerRoom = await multiplayer.setDisplayName(profile.displayName); multiplayerNotice = `Room ${multiplayerRoom.code} created. Share the code with your opponent.`; listenToRoom(); });
 }
 function joinRoom() {
   const code = root.querySelector<HTMLInputElement>("#room-code")?.value ?? "";
-  return roomAction(async () => { multiplayerUserId = await multiplayer.authenticate(); multiplayerRoom = await multiplayer.joinRoom(code); multiplayerRoom = await multiplayer.setDisplayName(profile.displayName); multiplayerNotice = `Joined room ${multiplayerRoom.code}. Ready up when you are set.`; listenToRoom(); });
+  return enterPrivateRoom(async () => { multiplayerUserId = await multiplayer.authenticate(); multiplayerRoom = await multiplayer.joinRoom(code); multiplayerRoom = await multiplayer.setDisplayName(profile.displayName); multiplayerNotice = `Joined room ${multiplayerRoom.code}. Ready up when you are set.`; listenToRoom(); });
 }
 function toggleReady() { return roomAction(async () => {
   multiplayerRoom = await multiplayer.setReady(!(multiplayerRoom?.hostId === multiplayerUserId ? multiplayerRoom?.roundState.hostReady : multiplayerRoom?.roundState.guestReady));
@@ -663,7 +681,9 @@ function followQuickMatch() {
   stopQuickMatchSubscription?.();
   stopQuickMatchSubscription = multiplayer.subscribeToQuickMatch(nextRoom => { acceptQuickMatch(nextRoom); if (page === "multiplayer") render(); }, message => { quickMatchStatus = "error"; quickMatchNotice = message; if (page === "multiplayer") render(); });
 }
-async function restoreQuickMatch() {
+let restoring: Promise<void> | undefined;
+function restoreQuickMatch() { return restoring = readQuickMatch(); }
+async function readQuickMatch() {
   const hasRoom = () => Boolean(multiplayerRoom) || quickMatchStatus === "matched";
   if (!multiplayer.isConfigured() || hasRoom()) return;
   try {
@@ -685,25 +705,35 @@ async function restoreQuickMatch() {
 }
 function startQuickMatch() {
   quickMatchMode = root.querySelector<HTMLSelectElement>("#quick-match-mode")?.value as MultiplayerGameMode ?? quickMatchMode;
-  return roomAction(async () => {
-    try {
-      multiplayerUserId = await multiplayer.authenticate();
-      quickMatchStatus = "searching"; quickMatchStartedAt = Date.now(); quickMatchNotice = "";
-      followQuickMatch();
-      const nextRoom = await multiplayer.requestQuickMatch(quickMatchMode);
-      if (nextRoom) acceptQuickMatch(nextRoom);
-    } catch (error) {
-      quickMatchStatus = "error";
-      quickMatchNotice = error instanceof Error ? error.message : "Unable to start Quick Game.";
-    }
-  });
+  return roomAction(() => searchQuickMatch());
+}
+async function searchQuickMatch(startedAt = Date.now()) {
+  try {
+    multiplayerUserId = await multiplayer.authenticate();
+    quickMatchStatus = "searching"; quickMatchStartedAt = startedAt; quickMatchNotice = "";
+    followQuickMatch();
+    const nextRoom = await multiplayer.requestQuickMatch(quickMatchMode);
+    if (nextRoom) acceptQuickMatch(nextRoom);
+  } catch (error) {
+    quickMatchStatus = "error";
+    quickMatchNotice = error instanceof Error ? error.message : "Unable to start Quick Game.";
+  }
+}
+function stopQuickMatch() {
+  stopQuickMatchSubscription?.(); stopQuickMatchSubscription = undefined;
+  quickMatchStatus = "idle"; quickMatchStartedAt = undefined; quickMatchNotice = "";
+  window.clearInterval(quickMatchTimer);
+}
+// Gives up the place in the queue. A match that was made before that counts.
+async function endQuickMatch() {
+  const nextRoom = await multiplayer.cancelQuickMatch();
+  if (nextRoom) acceptQuickMatch(nextRoom);
+  else stopQuickMatch();
 }
 function cancelQuickMatch() {
   return roomAction(async () => {
-    const nextRoom = await multiplayer.cancelQuickMatch();
-    stopQuickMatchSubscription?.(); stopQuickMatchSubscription = undefined;
-    if (nextRoom) acceptQuickMatch(nextRoom);
-    else { quickMatchStatus = "idle"; quickMatchStartedAt = undefined; window.clearInterval(quickMatchTimer); quickMatchNotice = "Search cancelled."; }
+    await endQuickMatch();
+    if (quickMatchStatus === "idle") quickMatchNotice = "Search cancelled.";
   });
 }
 
