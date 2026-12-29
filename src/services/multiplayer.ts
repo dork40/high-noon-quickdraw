@@ -72,6 +72,9 @@ let liveListener: ((event: { roundId: string }) => void) | undefined;
 const peerActions = new Map<string, { hostAction?: MultiplayerRound["hostAction"]; guestAction?: MultiplayerRound["guestAction"] }>();
 // The room as each update over the channel had it, in the order of the database.
 let updates: Room[] = [];
+// How many of them had come when the page last had to read the room for itself, and how it does that.
+let caughtUp = 0;
+let readRoom: (() => Promise<void>) | undefined;
 const pastRounds = new Set<string>();
 let hostClockOffsetMs = 0;
 let bestClockRoundTripMs = Infinity;
@@ -246,10 +249,15 @@ function takeRoom(next: Room) {
 }
 // asked: how many updates had come when the request was sent. An answer that looks like one of the
 // updates before the newest is older than that one. Returns the room that counts now.
-function takeAnswer(row: RoomRow, asked: number): Room {
+async function takeAnswer(row: RoomRow, asked: number): Promise<Room> {
   if (room?.code !== row.code) throw new RoomClosedError();
   const answer = mapRoom(row);
-  if (!updates.slice(Math.max(0, asked - 1), -1).some(update => sameRoom(update, answer))) takeRoom(answer);
+  // The page has missed updates since the request, so nothing tells whether the answer is older than
+  // the room it has read meanwhile. Another look does.
+  if (asked < caughtUp && !sameRoom(room, answer)) {
+    await readRoom?.();
+    if (room?.code !== row.code) throw new RoomClosedError();
+  } else if (!updates.slice(Math.max(0, asked - 1), -1).some(update => sameRoom(update, answer))) takeRoom(answer);
   return room;
 }
 
@@ -384,7 +392,7 @@ export const multiplayer: MultiplayerService = {
     if (!room || !client) return () => undefined;
     channel?.unsubscribe();
     const code = room.code;
-    updates = [room];
+    updates.push(room);
     pastRounds.clear();
     let interrupted = false;
     const show = (next: Room) => {
@@ -405,13 +413,14 @@ export const multiplayer: MultiplayerService = {
         if (!data) { room = null; onRoom(null); return; }
         const next = mapRoom(data);
         const changed = !sameRoom(known, next);
-        if (changed) { updates.push(next); if (!takeRoom(next)) return; }
+        if (changed) { caughtUp = updates.push(next); if (!takeRoom(next)) return; }
         // The page may have the room from an answer, but not what an update sets off, such as counting a win.
         if (changed || interrupted) show(next);
         interrupted = false;
         return;
       }
     };
+    readRoom = catchUp;
     const own = channel = client.channel(`duel-room-${code}`).on("broadcast", { event: "webrtc" }, payload => { void handleSignal(payload.payload as Signal); }).on("postgres_changes", { event: "*", schema: "public", table: "duel_rooms", filter: `code=eq.${code}` }, payload => {
       if (room?.code !== code) return;
       if (payload.eventType === "DELETE") { room = null; onRoom(null); return; }
