@@ -45,6 +45,10 @@ let seriesPlayerWins = 0;
 let seriesOpponentWins = 0;
 // Rock Paper Scissors counts its wins in the same place, so remember whose they are.
 let seriesScoreMode: GameMode | undefined;
+// The rounds of that match so far. Another game may be played before it goes on.
+let seriesRounds = 0;
+// The game against Ash that round.number counts.
+let numberedMode: GameMode | undefined;
 const seriesModes: DirectGameMode[] = ["original-quick-draw", "word-duel", "trail-trace", "bottle-shot", "rock-paper-scissors"];
 let seriesPresentation: "intro" | "reveal" | undefined;
 let seriesNextMode: DirectGameMode | undefined;
@@ -96,13 +100,17 @@ function nav(next: Page) {
   }
   page = next;
   const solo = multiplayerRoom?.status !== "playing";
-  if (next === "game" && solo && (mode === "showdown-series" || mode === "rock-paper-scissors")) {
-    if (seriesScoreMode !== mode || seriesPlayerWins === 3 || seriesOpponentWins === 3) {
-      seriesPlayerWins = 0;
-      seriesOpponentWins = 0;
-      round = { ...round, number: 0 };
-    }
-    seriesScoreMode = mode;
+  if (next === "game" && solo) {
+    if (mode === "showdown-series" || mode === "rock-paper-scissors") {
+      if (seriesScoreMode !== mode || seriesPlayerWins === 3 || seriesOpponentWins === 3) {
+        seriesPlayerWins = 0;
+        seriesOpponentWins = 0;
+        seriesRounds = 0;
+      }
+      seriesScoreMode = mode;
+      round = { ...round, number: seriesRounds };
+    } else if (numberedMode !== mode) round = { ...round, number: 0 };
+    numberedMode = mode;
   }
   if (next === "game" && mode === "showdown-series" && solo) {
     seriesPresentation = "intro";
@@ -891,9 +899,11 @@ function beginRound() {
   }
   const selectedMode: DirectGameMode | "ghost-challenge" = mode === "showdown-series" ? seriesNextMode ?? seriesModes[Math.floor(Math.random() * seriesModes.length)]! : mode as DirectGameMode | "ghost-challenge";
   seriesNextMode = undefined;
+  const number = round.number + 1;
+  if (mode === seriesScoreMode) seriesRounds = number;
   if (selectedMode === "rock-paper-scissors") {
     const decisionEndsAt = Date.now() + rpsDecisionMs;
-    round = { number: round.number + 1, mode: "rock-paper-scissors", phase: "choosing", decisionEndsAt };
+    round = { number, mode: "rock-paper-scissors", phase: "choosing", decisionEndsAt };
     const refresh = () => {
       if (round.mode !== "rock-paper-scissors" || round.phase !== "choosing") return;
       if (Date.now() >= decisionEndsAt) { chooseRps("rock"); return; }
@@ -904,7 +914,7 @@ function beginRound() {
   if (selectedMode === "bottle-shot") {
     const startAt = Date.now();
     bottleScoreTotal = 0; bottleHitIds = new Set();
-    round = { number: round.number + 1, mode: "bottle-shot", phase: "playing", targetSeed: crypto.getRandomValues(new Uint32Array(1))[0]!, startAt, endAt: startAt + bottleRoundMs, playerScore: 0 };
+    round = { number, mode: "bottle-shot", phase: "playing", targetSeed: crypto.getRandomValues(new Uint32Array(1))[0]!, startAt, endAt: startAt + bottleRoundMs, playerScore: 0 };
     const refresh = () => {
       if (round.mode !== "bottle-shot" || round.phase !== "playing") return;
       if (Date.now() >= round.endAt!) { finishBottleRound(); return; }
@@ -914,16 +924,16 @@ function beginRound() {
     return;
   }
   if (selectedMode === "trail-trace") {
-    round = { number: round.number + 1, mode: "trail-trace", phase: "tracing", pathSeed: crypto.getRandomValues(new Uint32Array(1))[0]! };
+    round = { number, mode: "trail-trace", phase: "tracing", pathSeed: crypto.getRandomValues(new Uint32Array(1))[0]! };
     render();
     return;
   }
   const timing = selectedMode === "ghost-challenge" ? { waitMs: randomBetween(settings.minWaitMs, settings.maxWaitMs), opponentReactionMs: stats.best ?? ghostStarterTargetMs } : createRoundTiming(aiDifficulty);
   round = selectedMode === "word-duel"
-    ? { number: round.number + 1, mode: "word-duel", phase: "waiting", opponentReactionMs: timing.opponentReactionMs }
+    ? { number, mode: "word-duel", phase: "waiting", opponentReactionMs: timing.opponentReactionMs }
     : selectedMode === "ghost-challenge"
-      ? { number: round.number + 1, mode: "ghost-challenge", phase: "waiting", opponentReactionMs: timing.opponentReactionMs }
-    : { number: round.number + 1, mode: "original-quick-draw", phase: "waiting", opponentReactionMs: timing.opponentReactionMs };
+      ? { number, mode: "ghost-challenge", phase: "waiting", opponentReactionMs: timing.opponentReactionMs }
+    : { number, mode: "original-quick-draw", phase: "waiting", opponentReactionMs: timing.opponentReactionMs };
   render();
   drawTimer = window.setTimeout(() => {
     if (round.mode === "word-duel") round = { ...round, phase: "word", word: randomDuelWord() };
