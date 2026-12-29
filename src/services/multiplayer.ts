@@ -381,7 +381,10 @@ export const multiplayer: MultiplayerService = {
         // Without the room both players wait in the queue again, but this one wants to leave.
         if (departingRoom.code === matchedCode) await supabase.rpc("cancel_quick_match");
       } else if (departingRoom.guestId === id && room) {
-        await changeRoom(current => current.guestId === id ? { guest_id: null, status: "lobby", round_state: { ...current.roundState, guestReady: false } } : null)
+        const { error } = await supabase.rpc("leave_duel_room", { p_code: departingRoom.code });
+        // PGRST202: the database was set up before this function was added to the README.
+        if (error && error.code !== "PGRST202") throw explain(error);
+        if (error) await changeRoom(current => current.guestId === id ? { guest_id: null, status: "lobby", round_state: { ...current.roundState, guestReady: false } } : null)
           // The host was faster and has closed the room, so there is no seat to give back.
           .catch(error => { if (!(error instanceof RoomClosedError)) throw error; });
       }

@@ -63,3 +63,13 @@ test("the guest leaves without an error when the host has just closed the room",
   release();
   assert.deepEqual(town.errors, []);
 });
+
+test("the guest can still leave when the database does not have the function yet", async () => {
+  town.oldDatabase = true;
+  await guest.click("#leave-room");
+  await seatIsOpen(host);
+  await guest.waitForSelector("#create-room:enabled");
+  assert.equal(town.room().guest_id, null);
+  assert.equal(await message(guest), "You left the room.");
+  assert.deepEqual(town.errors, []);
+});
