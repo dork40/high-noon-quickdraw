@@ -236,6 +236,7 @@ function isEarlierRound(next: Room) {
   const round = next.roundState.round;
   if (!round) return Boolean(known && !known.matchWinner);
   if (pastRounds.has(round.id)) return true;
+  if (known?.id === round.id && known.over && !round.over) return true;
   return known?.id === round.id && !round.winner && Boolean(known.winner || (known.hostAction && !round.hostAction) || (known.guestAction && !round.guestAction));
 }
 // The room comes as an answer to an own request and as an update over the channel, and either can be
@@ -318,9 +319,15 @@ function requireBothReady(current: Room) {
   if (!current.roundState.hostReady || !current.roundState.guestReady) throw new MultiplayerError("Your rival is not ready any more.");
 }
 
+// The last round of the match between the two players who sit in the room now.
+export function priorRound(room: Room) {
+  const { round } = room.roundState;
+  return round?.over ? undefined : round;
+}
+
 // The host deals, except in a Showdown Series: there the winner of the last round does.
 export function roundControllerId(room: Room) {
-  const prior = room.roundState.round;
+  const prior = priorRound(room);
   return room.mode === "showdown-series" && prior?.winner && prior.nextRoundHost === "guest" ? room.guestId : room.hostId;
 }
 
@@ -345,10 +352,20 @@ export const multiplayer: MultiplayerService = {
     const guestId = await userId();
     const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (code.length !== 6) throw new MultiplayerError("Enter the six-character room code.");
-    const { data, error } = await (await requireClient()).from("duel_rooms").update({ guest_id: guestId }).eq("code", code).is("guest_id", null).neq("host_id", guestId).select().maybeSingle<RoomRow>();
-    if (error) throw explain(error);
-    if (!data) throw new MultiplayerError("Room not found, already full, or you are its host.");
-    return room = mapRoom(data);
+    const supabase = await requireClient();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { data, error } = await supabase.from("duel_rooms").select().eq("code", code).maybeSingle<RoomRow>();
+      if (error) throw explain(error);
+      if (!data || data.guest_id || data.host_id === guestId) throw new MultiplayerError("Room not found, already full, or you are its host.");
+      // The round of a guest who has left is still in the room. Its score is not for this one.
+      const state = data.round_state;
+      const values = state?.round ? { guest_id: guestId, round_state: { ...state, round: { ...state.round, over: true } } } : { guest_id: guestId };
+      const { data: written, error: writeError } = await supabase.from("duel_rooms").update(values).eq("code", code).is("guest_id", null)
+        .eq("round_state", JSON.stringify(state)).select().returns<RoomRow[]>();
+      if (writeError) throw explain(writeError);
+      if (written[0]) return room = mapRoom(written[0]);
+    }
+    throw new MultiplayerError("Unable to join the room. Please try again.");
   },
 
   async setReady(ready) {
@@ -531,11 +548,12 @@ export const multiplayer: MultiplayerService = {
 
   async startRound(round) {
     const id = await userId();
-    const prior = room?.roundState.round;
+    const last = room?.roundState.round;
+    const prior = room && priorRound(room);
     if (!room || roundControllerId(room) !== id || !room.guestId || !room.roundState.hostReady || !room.roundState.guestReady || (room.status !== "ready" && !prior?.winner) || prior?.matchWinner) throw new MultiplayerError("Both players must be ready before the designated round controller starts a round.");
     return changeRoom(current => {
       requireBothReady(current);
-      if (current.roundState.round?.id !== prior?.id) throw new MultiplayerError("The round has already begun.");
+      if (current.roundState.round?.id !== last?.id) throw new MultiplayerError("The round has already begun.");
       return { round_state: { ...current.roundState, round }, status: "playing" };
     });
   },

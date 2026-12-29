@@ -44,7 +44,7 @@ function readBroadcast(message) {
 
 // One room and one queue, shared by the players opened here.
 export function createTown({ browser, url }) {
-  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, holdRead, holdAnswer, holdUpdates, cutLine, holdListening, openPlayer, room: () => room };
+  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, holdJoin, holdRead, holdAnswer, holdUpdates, cutLine, holdListening, openPlayer, room: () => room };
   let room, listeners = [], readers = [], writers = [], heldAnswer, heldUpdates, heldListening, lines = [], matchCount = 0;
   const held = new Map(), cut = new Set();
 
@@ -83,6 +83,8 @@ export function createTown({ browser, url }) {
   // Keeps the next change by this player, or the next few, on its way until the returned function is called.
   // Its "sent" is done as soon as the player has sent the first one.
   function holdWrite(id, count = 1) { return holdRequest(id, "change", count); }
+  // The same for the next attempt to take the open seat.
+  function holdJoin(id) { return holdRequest(id, "join", 1); }
   // The same for the next look at the room, which then shows the room as it is when the function is called.
   function holdRead(id) { return holdRequest(id, "read", 1); }
   function holdRequest(id, kind, count) {
@@ -265,7 +267,7 @@ export function createTown({ browser, url }) {
       else if (pathname === "/auth/v1/user") json = user;
       else if (pathname === "/rest/v1/duel_rooms") {
         const sent = request.postDataJSON();
-        if (request.method() === "PATCH") { await writeTogether(); if (!sent.guest_id) await delivery(id); }
+        if (request.method() === "PATCH") { await writeTogether(); await delivery(id, sent.guest_id ? "join" : "change"); }
         if (request.method() === "GET") await delivery(id, "read");
         if (request.method() === "POST") room = { guest_id: null, created_at: new Date().toISOString(), ...sent, code: "ABC234" };
         const found = request.method() === "PATCH" ? matches(searchParams) : Boolean(room);
