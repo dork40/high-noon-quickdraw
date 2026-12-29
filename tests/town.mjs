@@ -45,7 +45,8 @@ function readBroadcast(message) {
 // One room and one queue, shared by the players opened here.
 export function createTown({ browser, url }) {
   const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, holdAnswer, holdUpdates, openPlayer, room: () => room };
-  let room, listeners = [], readers = [], writers = [], held, heldAnswer, heldUpdates;
+  let room, listeners = [], readers = [], writers = [], heldAnswer, heldUpdates;
+  const held = new Map();
 
   // The filters on the round, such as round_state->round->winner=is.null, or on the whole state.
   function matches(query) {
@@ -79,17 +80,21 @@ export function createTown({ browser, url }) {
     });
   }
 
-  // Keeps the next change by this player on its way until the returned function is called.
-  function holdWrite(id) {
-    let release;
-    held = { id, wait: new Promise(resolve => { release = resolve; }) };
+  // Keeps the next change by this player, or the next few, on its way until the returned function is called.
+  // Its "sent" is done as soon as the player has sent the first one.
+  function holdWrite(id, count = 1) {
+    let release, onSent;
+    const wait = new Promise(resolve => { release = resolve; });
+    release.sent = new Promise(resolve => { onSent = resolve; });
+    held.set(id, { wait, onSent, count });
     return release;
   }
   function delivery(id) {
-    if (held?.id !== id) return;
-    const { wait } = held;
-    held = undefined;
-    return wait;
+    const write = held.get(id);
+    if (!write) return;
+    if (!--write.count) held.delete(id);
+    write.onSent();
+    return write.wait;
   }
 
   // Makes the next change by this player at once, but keeps the answer to it until the returned function is called.

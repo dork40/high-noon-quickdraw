@@ -274,15 +274,7 @@ function roomCode() {
   return Array.from(values, value => alphabet[value % alphabet.length]).join("");
 }
 
-async function updateRoom(values: Partial<RoomRow>) {
-  if (!room) throw new MultiplayerError("Create or join a room first.");
-  const asked = updates.length;
-  const { data, error } = await (await requireClient()).from("duel_rooms").update(values).eq("code", room.code).select().single<RoomRow>();
-  if (error) throw explain(error);
-  return takeAnswer(data, asked);
-}
-
-// READY UP and the names are part of the state that every write replaces. So a change only counts
+// READY UP, the names and the round are part of the state that every write replaces. So a change only counts
 // while the state is as it was read; otherwise it is read again, with what the rival has written.
 async function changeRoom(change: (room: Room) => Partial<RoomRow> | null) {
   if (!room) throw new MultiplayerError("Create or join a room first.");
@@ -301,6 +293,12 @@ async function changeRoom(change: (room: Room) => Partial<RoomRow> | null) {
     if (written[0]) return takeAnswer(written[0], asked);
   }
   throw new MultiplayerError("Unable to update the room. Please try again.");
+}
+
+// The guest can leave or take READY UP back while the round is on its way.
+function requireBothReady(current: Room) {
+  if (!current.guestId) throw new MultiplayerError("Your rival left the room.");
+  if (!current.roundState.hostReady || !current.roundState.guestReady) throw new MultiplayerError("Your rival is not ready any more.");
 }
 
 // The host deals, except in a Showdown Series: there the winner of the last round does.
@@ -473,12 +471,19 @@ export const multiplayer: MultiplayerService = {
     const id = await userId();
     const prior = room?.roundState.round;
     if (!room || roundControllerId(room) !== id || !room.guestId || !room.roundState.hostReady || !room.roundState.guestReady || (room.status !== "ready" && !prior?.winner) || prior?.matchWinner) throw new MultiplayerError("Both players must be ready before the designated round controller starts a round.");
-    return updateRoom({ round_state: { ...room.roundState, round }, status: "playing" });
+    return changeRoom(current => {
+      requireBothReady(current);
+      if (current.roundState.round?.id !== prior?.id) throw new MultiplayerError("The round has already begun.");
+      return { round_state: { ...current.roundState, round }, status: "playing" };
+    });
   },
   async restartSeries() {
     const id = await userId();
     if (!room || room.mode !== "showdown-series" || room.hostId !== id || !room.guestId || !room.roundState.round?.matchWinner) throw new MultiplayerError("Only the host can start a rematch after a completed Showdown Series.");
-    return updateRoom({ round_state: { ...room.roundState, round: undefined }, status: "ready" });
+    return changeRoom(current => {
+      requireBothReady(current);
+      return current.roundState.round?.matchWinner ? { round_state: { ...current.roundState, round: undefined }, status: "ready" } : null;
+    });
   },
 
   async submitRoundAction(roundId, reactionMs, falseStart, payload) {
@@ -516,40 +521,38 @@ export const multiplayer: MultiplayerService = {
   async resolveRound(roundId, allowSingleReaction = false) {
     const id = await userId();
     if (!room || room.hostId !== id) throw new MultiplayerError("Only the host can resolve a round.");
-    const asked = updates.length;
-    const { data, error } = await (await requireClient()).from("duel_rooms").select().eq("code", room.code).single<RoomRow>();
-    if (error) throw explain(error);
-    const latest = takeAnswer(data, asked);
-    const current = latest.roundState.round;
-    if (!current || current.id !== roundId || current.winner) return latest;
-    const gameMode = current.gameMode ?? latest.mode;
-    if (gameMode === "bottle-shot" && (!current.endAt || Date.now() < multiplayer.localTime(current.endAt))) return latest;
-    const host = current.hostAction;
-    const guest = current.guestAction;
-    if (!host && !guest) return latest;
-    const hinted = peerActions.get(roundId);
-    const hostAction = host ?? hinted?.hostAction;
-    const guestAction = guest ?? hinted?.guestAction;
-    if ((gameMode === "trail-trace" || gameMode === "bottle-shot" || gameMode === "rock-paper-scissors") && (!hostAction || !guestAction)) return latest;
-    const reactionRace = gameMode === "original-quick-draw" || gameMode === "word-duel";
-    if (reactionRace && (!hostAction || !guestAction) && !allowSingleReaction) return latest;
-    const tieToleranceMs = 3;
-    const winner = gameMode === "trail-trace" || gameMode === "bottle-shot"
-      ? (hostAction!.score ?? 0) === (guestAction!.score ?? 0) ? "tie" : (hostAction!.score ?? 0) > (guestAction!.score ?? 0) ? "host" : "guest"
-      : gameMode === "rock-paper-scissors"
-        ? resolveRpsWinner(hostAction!.choice!, guestAction!.choice!)
-        : hostAction?.falseStart && guestAction?.falseStart ? "tie"
-          : hostAction?.falseStart ? "guest"
-          : guestAction?.falseStart ? "host"
-          : !guestAction ? "host"
-          : !hostAction ? "guest"
-          : Math.abs(hostAction.reactionMs - guestAction.reactionMs) <= tieToleranceMs ? "tie"
-          : hostAction.reactionMs < guestAction.reactionMs ? "host" : "guest";
-    const hostWins = (current.seriesHostWins ?? 0) + (winner === "host" ? 1 : 0);
-    const guestWins = (current.seriesGuestWins ?? 0) + (winner === "guest" ? 1 : 0);
-    const isSeries = latest.mode === "showdown-series" || gameMode === "rock-paper-scissors";
-    const nextRoundHost = latest.mode === "showdown-series" ? winner === "tie" ? "host" : winner : undefined;
-    return updateRoom({ round_state: { ...latest.roundState, round: { ...current, hostAction, guestAction, winner, resolvedAt: new Date().toISOString(), ...(isSeries ? { seriesHostWins: hostWins, seriesGuestWins: guestWins, matchWinner: hostWins === 3 ? "host" : guestWins === 3 ? "guest" : undefined } : {}), ...(nextRoundHost ? { nextRoundHost } : {}) } } });
+    return changeRoom(latest => {
+      const current = latest.roundState.round;
+      if (latest.status !== "playing" || !current || current.id !== roundId || current.winner) return null;
+      const gameMode = current.gameMode ?? latest.mode;
+      if (gameMode === "bottle-shot" && (!current.endAt || Date.now() < multiplayer.localTime(current.endAt))) return null;
+      const host = current.hostAction;
+      const guest = current.guestAction;
+      if (!host && !guest) return null;
+      const hinted = peerActions.get(roundId);
+      const hostAction = host ?? hinted?.hostAction;
+      const guestAction = guest ?? hinted?.guestAction;
+      if ((gameMode === "trail-trace" || gameMode === "bottle-shot" || gameMode === "rock-paper-scissors") && (!hostAction || !guestAction)) return null;
+      const reactionRace = gameMode === "original-quick-draw" || gameMode === "word-duel";
+      if (reactionRace && (!hostAction || !guestAction) && !allowSingleReaction) return null;
+      const tieToleranceMs = 3;
+      const winner = gameMode === "trail-trace" || gameMode === "bottle-shot"
+        ? (hostAction!.score ?? 0) === (guestAction!.score ?? 0) ? "tie" : (hostAction!.score ?? 0) > (guestAction!.score ?? 0) ? "host" : "guest"
+        : gameMode === "rock-paper-scissors"
+          ? resolveRpsWinner(hostAction!.choice!, guestAction!.choice!)
+          : hostAction?.falseStart && guestAction?.falseStart ? "tie"
+            : hostAction?.falseStart ? "guest"
+            : guestAction?.falseStart ? "host"
+            : !guestAction ? "host"
+            : !hostAction ? "guest"
+            : Math.abs(hostAction.reactionMs - guestAction.reactionMs) <= tieToleranceMs ? "tie"
+            : hostAction.reactionMs < guestAction.reactionMs ? "host" : "guest";
+      const hostWins = (current.seriesHostWins ?? 0) + (winner === "host" ? 1 : 0);
+      const guestWins = (current.seriesGuestWins ?? 0) + (winner === "guest" ? 1 : 0);
+      const isSeries = latest.mode === "showdown-series" || gameMode === "rock-paper-scissors";
+      const nextRoundHost = latest.mode === "showdown-series" ? winner === "tie" ? "host" : winner : undefined;
+      return { round_state: { ...latest.roundState, round: { ...current, hostAction, guestAction, winner, resolvedAt: new Date().toISOString(), ...(isSeries ? { seriesHostWins: hostWins, seriesGuestWins: guestWins, matchWinner: hostWins === 3 ? "host" : guestWins === 3 ? "guest" : undefined } : {}), ...(nextRoundHost ? { nextRoundHost } : {}) } } };
+    });
   },
   sendLiveAction(event) { if (transport !== "connected" || !dataChannel) return false; try { dataChannel.send(JSON.stringify({ type: "action", event })); return true; } catch { transport = "fallback"; return false; } },
   onLiveEvent(listener) { liveListener = listener; return () => { if (liveListener === listener) liveListener = undefined; }; },
