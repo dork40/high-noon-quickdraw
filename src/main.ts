@@ -2,7 +2,7 @@ import "./style.css";
 import { aiBottleScore, aiRpsChoice, bottleMissPenalty, bottleRoundMs, bottleScore, bottleTargetMs, bottlesPerWave, createBottleSchedule, createRoundTiming, falseStart, ghostStarterTargetMs, randomBetween, randomDuelWord, resolveRps, resolveShot, rpsDecisionMs, settings } from "./game/rules";
 import { isMuted, loadMuted, playSound, toggleMuted } from "./game/audio";
 import { aiTrailScore, createTrail, isValidTrailScore, scoreTrail, type TrailPoint } from "./game/trail";
-import { multiplayer, roundControllerId } from "./services/multiplayer";
+import { multiplayer, priorRound, roundControllerId } from "./services/multiplayer";
 import { authority } from "./services/authority";
 import type { AiDifficulty, DuelResult, DirectGameMode, GameMode, LocalModeStats, MultiplayerGameMode, MultiplayerRound, PlayerProfile, Room, Round, RpsChoice } from "./types";
 
@@ -744,13 +744,14 @@ function sleep(ms: number) { return new Promise<void>(resolve => window.setTimeo
 
 async function startMultiplayerRound() {
   const room = multiplayerRoom;
-  if (!room || !canStartMultiplayerRound(room) || !room.guestId || !room.roundState.hostReady || !room.roundState.guestReady || (room.status !== "ready" && !room.roundState.round?.winner) || sharedStartPending) return;
+  const prior = room ? priorRound(room) : undefined;
+  if (!room || !canStartMultiplayerRound(room) || !room.guestId || !room.roundState.hostReady || !room.roundState.guestReady || (room.status !== "ready" && !prior?.winner) || sharedStartPending) return;
   const session = multiplayerSession;
   sharedStartPending = true;
   multiplayerActionBusy = false;
   tracePoints = [];
   try {
-    if (room.roundState.round?.matchWinner) return;
+    if (prior?.matchWinner) return;
     // Let an in-flight peer handshake settle briefly; database fallback still gets a padded shared start.
     const settleUntil = Date.now() + 1_200;
     while (multiplayer.transportStatus() === "connecting" && Date.now() < settleUntil) await sleep(100);
@@ -760,7 +761,7 @@ async function startMultiplayerRound() {
     const shared: MultiplayerRound = {
       id: crypto.randomUUID(),
       startAt: multiplayer.sharedTime(startsAt),
-      ...(room.mode === "showdown-series" || gameMode === "rock-paper-scissors" ? { ...(room.mode === "showdown-series" ? { gameMode } : {}), seriesHostWins: room.roundState.round?.seriesHostWins ?? 0, seriesGuestWins: room.roundState.round?.seriesGuestWins ?? 0, seriesRound: (room.roundState.round?.seriesRound ?? 0) + 1 } : {}),
+      ...(room.mode === "showdown-series" || gameMode === "rock-paper-scissors" ? { ...(room.mode === "showdown-series" ? { gameMode } : {}), seriesHostWins: prior?.seriesHostWins ?? 0, seriesGuestWins: prior?.seriesGuestWins ?? 0, seriesRound: (prior?.seriesRound ?? 0) + 1 } : {}),
       ...(gameMode === "word-duel" ? { word: randomDuelWord() } : {}),
       ...(gameMode === "trail-trace" ? { pathSeed: crypto.getRandomValues(new Uint32Array(1))[0]! } : {}),
        ...(gameMode === "bottle-shot" ? { targetSeed: crypto.getRandomValues(new Uint32Array(1))[0]!, endAt: multiplayer.sharedTime(startsAt + bottleRoundMs) } : {}),

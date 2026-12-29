@@ -43,6 +43,8 @@ export interface MultiplayerRound {
   guestAction?: RoundAction;
   winner?: "host" | "guest" | "tie";
   resolvedAt?: string;
+  // Somebody has taken the open seat since then, so the next round begins a new match.
+  over?: true;
 }
 export interface RoomRoundState {
   hostReady: boolean;
