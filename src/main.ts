@@ -610,7 +610,10 @@ function enterPrivateRoom(enter: () => Promise<void>) {
       // After an error the queue may be out of reach. A private room does not need it.
       try { await endQuickMatch(); } catch (error) { if (searching) throw error; stopQuickMatch(); }
     }
-    if (multiplayerRoom) { multiplayerNotice = "Quick Game found a rival first. Leave this room to open or join a private one."; return; }
+    if (multiplayerRoom) {
+      multiplayerNotice = quickMatchStatus === "matched" ? "Quick Game found a rival first. Leave this room to open or join a private one." : `You still have your seat in room ${multiplayerRoom.code}. Leave it to open or join another one.`;
+      return;
+    }
     try { await enter(); } catch (error) {
       if (searching && !multiplayerRoom) await searchQuickMatch(startedAt);
       if (!multiplayerRoom) throw error;
@@ -623,7 +626,7 @@ function createRoom() {
 }
 function joinRoom() {
   const code = root.querySelector<HTMLInputElement>("#room-code")?.value ?? "";
-  return enterPrivateRoom(async () => { multiplayerUserId = await multiplayer.authenticate(); multiplayerRoom = await multiplayer.joinRoom(code); multiplayerRoom = await multiplayer.setDisplayName(profile.displayName); multiplayerNotice = `Joined room ${multiplayerRoom.code}. Ready up when you are set.`; listenToRoom(); });
+  return enterPrivateRoom(async () => { multiplayerUserId = await multiplayer.authenticate(); multiplayerRoom = await multiplayer.joinRoom(code); multiplayerRoom = await multiplayer.setDisplayName(profile.displayName); multiplayerNotice = `Joined room ${multiplayerRoom.code}. Ready up when you are set.`; listenToRoom(); returnToRound(multiplayerRoom); });
 }
 function toggleReady() { return roomAction(async () => {
   multiplayerRoom = await multiplayer.setReady(!(multiplayerRoom?.hostId === multiplayerUserId ? multiplayerRoom?.roundState.hostReady : multiplayerRoom?.roundState.guestReady));
@@ -662,7 +665,7 @@ function acceptQuickMatch(nextRoom: Room) {
   // The search, the regular check and the queue can all bring the match. Only the first one counts,
   // because the room has gone on since then.
   if (quickMatchStatus === "matched" || nextRoom.code === closedMatch) return;
-  multiplayer.enterRoom(nextRoom);
+  multiplayer.enterRoom(nextRoom, true);
   multiplayerRoom = nextRoom;
   // What it says there is about the room before this one.
   multiplayerNotice = "";
@@ -697,10 +700,13 @@ async function readQuickMatch() {
   if (!multiplayer.isConfigured() || hasRoom()) return;
   try {
     multiplayerUserId ??= await multiplayer.authenticate();
-    const restored = await multiplayer.restoreQuickMatch();
-    const ownRoom = restored ? restored.room : await multiplayer.restoreSeat();
+    // The seat comes first, because a private room does not need the queue.
+    const kept = await multiplayer.restoreSeat();
     if (hasRoom()) return;
-    if (ownRoom) { returnToRoom(ownRoom); return; }
+    if (kept) { returnToRoom(kept.room, kept.matched); return; }
+    const restored = await multiplayer.restoreQuickMatch();
+    if (hasRoom()) return;
+    if (restored?.room) { returnToRoom(restored.room, true); return; }
     if (!restored) return;
     quickMatchMode = restored.mode as MultiplayerGameMode;
     quickMatchStatus = "searching";
@@ -715,15 +721,22 @@ async function readQuickMatch() {
   }
 }
 // The page was loaded again, perhaps in the middle of a round.
-function returnToRoom(room: Room) {
-  quickMatchMode = room.mode;
-  acceptQuickMatch(room);
+function returnToRoom(room: Room, matched: boolean) {
+  if (matched) { quickMatchMode = room.mode; acceptQuickMatch(room); }
+  else {
+    multiplayer.enterRoom(room, false);
+    multiplayerRoom = room;
+    listenToRoom();
+  }
+  const visible = page === "multiplayer";
+  if (multiplayerRoom === room) returnToRound(room);
+  if (visible) render();
+}
+function returnToRound(room: Room) {
   const { round: shared } = room.roundState;
   // A round that is over was counted before the page was loaded again.
   if (shared?.winner) recordedMultiplayerRounds.add(shared.id);
-  if (page !== "multiplayer") return;
-  if (multiplayerRoom === room) followRoom(room);
-  render();
+  if (page === "multiplayer") followRoom(room);
 }
 function startQuickMatch() {
   const wanted = root.querySelector<HTMLSelectElement>("#quick-match-mode")?.value as MultiplayerGameMode ?? quickMatchMode;
