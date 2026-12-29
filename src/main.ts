@@ -557,6 +557,20 @@ function drawTrailCanvas(context: CanvasRenderingContext2D, width: number, heigh
   line(points, "#df573f", 5);
 }
 
+// What the state of the room sets off: the round begins, goes on or is counted.
+function followRoom(nextRoom: Room) {
+  if (nextRoom.status === "ready" && canStartMultiplayerRound(nextRoom)) void startMultiplayerRound();
+  if (nextRoom.status === "playing" && nextRoom.roundState.round) {
+    const finished = nextRoom.roundState.round;
+    if (finished.winner && finished.winner !== "tie" && !recordedMultiplayerRounds.has(finished.id)) {
+      recordedMultiplayerRounds.add(finished.id);
+      recordResult(finished.gameMode ?? nextRoom.mode, finished.winner === (nextRoom.hostId === multiplayerUserId ? "host" : "guest") ? "win" : "loss");
+    }
+    syncMultiplayerRound(nextRoom.roundState.round);
+    if (page !== "game") { mode = nextRoom.mode; page = "game"; }
+    if (nextRoom.hostId === multiplayerUserId && (nextRoom.roundState.round.hostAction || nextRoom.roundState.round.guestAction) && !nextRoom.roundState.round.winner) void resolveMultiplayerRound(nextRoom.roundState.round.id);
+  }
+}
 function listenToRoom() {
   stopRoomSubscription?.();
   multiplayer.onLiveEvent(({ roundId }) => {
@@ -572,17 +586,7 @@ function listenToRoom() {
     multiplayerRoom = nextRoom;
     if (!nextRoom) { multiplayerNotice = "The host left the room."; resumeQuickMatch(closedCode); }
     else if (nextRoom.guestId && multiplayerNotice === rivalLeftNotice) multiplayerNotice = "";
-    if (nextRoom?.status === "ready" && canStartMultiplayerRound(nextRoom)) void startMultiplayerRound();
-    if (nextRoom?.status === "playing" && nextRoom.roundState.round) {
-      const finished = nextRoom.roundState.round;
-      if (finished.winner && finished.winner !== "tie" && !recordedMultiplayerRounds.has(finished.id)) {
-        recordedMultiplayerRounds.add(finished.id);
-        recordResult(finished.gameMode ?? nextRoom.mode, finished.winner === (nextRoom.hostId === multiplayerUserId ? "host" : "guest") ? "win" : "loss");
-      }
-      syncMultiplayerRound(nextRoom.roundState.round);
-      if (page !== "game") { mode = nextRoom.mode; page = "game"; }
-      if (nextRoom.hostId === multiplayerUserId && (nextRoom.roundState.round.hostAction || nextRoom.roundState.round.guestAction) && !nextRoom.roundState.round.winner) void resolveMultiplayerRound(nextRoom.roundState.round.id);
-    }
+    if (nextRoom) followRoom(nextRoom);
     if (page === "multiplayer" || page === "game") render();
   }, message => { if (session !== multiplayerSession) return; multiplayerNotice = channelNotice = message; if (page === "multiplayer") render(); }, () => {
     if (session !== multiplayerSession || !channelNotice || multiplayerNotice !== channelNotice) return;
@@ -692,9 +696,11 @@ async function readQuickMatch() {
   try {
     multiplayerUserId ??= await multiplayer.authenticate();
     const restored = await multiplayer.restoreQuickMatch();
-    if (!restored || hasRoom()) return;
+    const ownRoom = restored ? restored.room : await multiplayer.restoreSeat();
+    if (hasRoom()) return;
+    if (ownRoom) { returnToRoom(ownRoom); return; }
+    if (!restored) return;
     quickMatchMode = restored.mode as MultiplayerGameMode;
-    if (restored.room) { acceptQuickMatch(restored.room); if (page === "multiplayer") render(); return; }
     quickMatchStatus = "searching";
     quickMatchStartedAt ??= Date.now();
     quickMatchNotice = "Search restored. Looking for a gunslinger in your selected mode...";
@@ -706,9 +712,26 @@ async function readQuickMatch() {
     if (page === "multiplayer") render();
   }
 }
+// The page was loaded again, perhaps in the middle of a round.
+function returnToRoom(room: Room) {
+  quickMatchMode = room.mode;
+  acceptQuickMatch(room);
+  const { round: shared } = room.roundState;
+  // A round that is over was counted before the page was loaded again.
+  if (shared?.winner) recordedMultiplayerRounds.add(shared.id);
+  if (page !== "multiplayer") return;
+  if (multiplayerRoom === room) followRoom(room);
+  render();
+}
 function startQuickMatch() {
-  quickMatchMode = root.querySelector<HTMLSelectElement>("#quick-match-mode")?.value as MultiplayerGameMode ?? quickMatchMode;
-  return roomAction(() => searchQuickMatch());
+  const wanted = root.querySelector<HTMLSelectElement>("#quick-match-mode")?.value as MultiplayerGameMode ?? quickMatchMode;
+  return roomAction(async () => {
+    // The page may still be on its way back to a room.
+    await restoring;
+    if (multiplayerRoom) return;
+    quickMatchMode = wanted;
+    await searchQuickMatch();
+  });
 }
 async function searchQuickMatch(startedAt = Date.now()) {
   try {

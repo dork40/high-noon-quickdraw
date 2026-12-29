@@ -37,6 +37,8 @@ export interface MultiplayerService {
   enterRoom(room: Room): void;
   requestQuickMatch(mode: MultiplayerGameMode): Promise<Room | null>;
   restoreQuickMatch(): Promise<{ mode: MultiplayerGameMode; room: Room | null } | null>;
+  // The room in which this tab had the guest's seat before the page was loaded again.
+  restoreSeat(): Promise<Room | null>;
   cancelQuickMatch(): Promise<Room | null>;
   subscribeToQuickMatch(onMatch: (room: Room) => void, onError: (message: string) => void): () => void;
   startRound(round: MultiplayerRound): Promise<Room>;
@@ -81,6 +83,27 @@ let ahead = false;
 let hostClockOffsetMs = 0;
 let bestClockRoundTripMs = Infinity;
 let clockPingTimer: number | undefined;
+
+// The queue only knows the host of a Quick Game room, so the guest's tab remembers the code itself. Rooms
+// are never cleaned up, and a browser can bring a tab back days later, so this only counts for a while.
+const seatKey = "high-noon-seat";
+const seatKeptMs = 10 * 60_000;
+let seat = readSeat();
+function readSeat() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(seatKey) ?? "null") as { code: string; seenAt: number } | null;
+    return saved && Date.now() - saved.seenAt < seatKeptMs ? saved.code : "";
+  } catch { return ""; }
+}
+function keepSeat(code: string) {
+  seat = code;
+  try {
+    if (code) sessionStorage.setItem(seatKey, JSON.stringify({ code, seenAt: Date.now() }));
+    else sessionStorage.removeItem(seatKey);
+  } catch { /* Storage is optional. */ }
+}
+// A phone may drop a tab in the background without another word.
+for (const event of ["pagehide", "visibilitychange"]) window.addEventListener(event, () => { if (seat) keepSeat(seat); });
 
 function closePeer() {
   dataChannel?.close(); dataChannel = null;
@@ -344,7 +367,7 @@ export const multiplayer: MultiplayerService = {
       const { data, error } = await supabase.from("duel_rooms").insert({
         code: roomCode(), host_id: hostId, mode, status: "lobby", round_state: { hostReady: false, guestReady: false },
       }).select().single<RoomRow>();
-      if (data) return room = mapRoom(data);
+      if (data) { keepSeat(""); return room = mapRoom(data); }
       if (error?.code !== "23505") throw explain(error!);
     }
     throw new MultiplayerError("Could not find an unused room code. Please try again.");
@@ -365,7 +388,7 @@ export const multiplayer: MultiplayerService = {
       const { data: written, error: writeError } = await supabase.from("duel_rooms").update(values).eq("code", code).is("guest_id", null)
         .eq("round_state", JSON.stringify(state)).select().returns<RoomRow[]>();
       if (writeError) throw explain(writeError);
-      if (written[0]) return room = mapRoom(written[0]);
+      if (written[0]) { keepSeat(""); return room = mapRoom(written[0]); }
     }
     throw new MultiplayerError("Unable to join the room. Please try again.");
   },
@@ -390,6 +413,7 @@ export const multiplayer: MultiplayerService = {
 
   async leaveRoom() {
     const departingRoom = room;
+    keepSeat("");
     try {
       const id = await userId();
       if (!departingRoom) return;
@@ -482,10 +506,11 @@ export const multiplayer: MultiplayerService = {
     return () => { channel?.unsubscribe(); channel = null; closePeer(); };
   },
 
-  enterRoom(next) { room = next; matchedCode = next.code; },
+  enterRoom(next) { room = next; matchedCode = next.code; if (next.guestId === localUserId) keepSeat(next.code); },
 
   async requestQuickMatch(mode) {
     await userId();
+    keepSeat("");
     const { data, error } = await (await requireClient()).rpc("request_quick_match", { p_mode: mode }).maybeSingle<RoomRow>();
     if (error) throw explain(error);
     return data ? mapRoom(data) : null;
@@ -501,6 +526,15 @@ export const multiplayer: MultiplayerService = {
     const { data: roomRow, error: roomError } = await (await requireClient()).from("duel_rooms").select().eq("code", entry.roomCode).maybeSingle<RoomRow>();
     if (roomError) throw explain(roomError);
     return { mode: entry.mode, room: roomRow ? mapRoom(roomRow) : null };
+  },
+
+  async restoreSeat() {
+    if (!seat) return null;
+    const id = await userId();
+    const { data, error } = await (await requireClient()).from("duel_rooms").select().eq("code", seat).eq("guest_id", id).maybeSingle<RoomRow>();
+    if (error) throw explain(error);
+    if (!data) keepSeat("");
+    return data ? mapRoom(data) : null;
   },
 
   async cancelQuickMatch() {
