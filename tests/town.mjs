@@ -44,7 +44,7 @@ function readBroadcast(message) {
 
 // One room and one queue, shared by the players opened here.
 export function createTown({ browser, url }) {
-  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, holdJoin, holdRead, holdAnswer, holdUpdates, cutLine, holdListening, openPlayer, room: () => room };
+  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, holdJoin, holdRead, holdSearch, holdCancel, holdAnswer, holdUpdates, cutLine, holdListening, openPlayer, room: () => room };
   let room, listeners = [], readers = [], writers = [], heldAnswer, heldUpdates, heldListening, lines = [], matchCount = 0;
   const held = new Map(), cut = new Set();
 
@@ -87,6 +87,9 @@ export function createTown({ browser, url }) {
   function holdJoin(id) { return holdRequest(id, "join", 1); }
   // The same for the next look at the room, which then shows the room as it is when the function is called.
   function holdRead(id) { return holdRequest(id, "read", 1); }
+  // The same for the next request for a Quick Game, and for the next attempt to leave the queue.
+  function holdSearch(id) { return holdRequest(id, "search", 1); }
+  function holdCancel(id) { return holdRequest(id, "cancel", 1); }
   function holdRequest(id, kind, count) {
     let release, onSent;
     const wait = new Promise(resolve => { release = resolve; });
@@ -176,15 +179,17 @@ export function createTown({ browser, url }) {
   }
 
   // Like request_quick_match in the README: whoever waits for the same game gets a room with this player.
+  // Only the one who waited has a place in the queue then, the other one never gets one.
   function matchPlayers(id, mode) {
     const own = town.queue.get(id);
     if (own?.room_code) return room;
+    if (own?.mode === mode) return null;
+    town.queue.delete(id);
     const created_at = new Date().toISOString();
-    const rival = [...town.queue.values()].find(entry => entry.user_id !== id && entry.mode === mode && !entry.room_code);
-    town.queue.set(id, { user_id: id, mode, room_code: null, created_at, matched_at: null });
-    if (!rival) return null;
+    const rival = [...town.queue.values()].find(entry => entry.mode === mode && !entry.room_code);
+    if (!rival) { town.queue.set(id, { user_id: id, mode, room_code: null, created_at, matched_at: null }); return null; }
     room = { code: `QCK${234 + matchCount++}`, host_id: rival.user_id, guest_id: id, mode, status: "lobby", round_state: { hostReady: false, guestReady: false }, created_at };
-    for (const player of [rival.user_id, id]) changeEntry(player, { room_code: room.code, matched_at: created_at });
+    changeEntry(rival.user_id, { room_code: room.code, matched_at: created_at });
     return room;
   }
   // Like cancel_quick_match: it is too late for a player who has been matched already.
@@ -198,7 +203,7 @@ export function createTown({ browser, url }) {
     town.queue.set(id, entry);
     send("quick_match_queue", entry, listeners.filter(({ topic }) => topic.endsWith(`quick-match-${id}`)));
   }
-  // The queue refers to the room with "on delete set null", so both players of a closed room wait again.
+  // The queue refers to the room with "on delete set null", so the one who had waited for the match waits again.
   function closeRoom() {
     sendRoom("DELETE");
     for (const entry of [...town.queue.values()]) if (entry.room_code === room.code) changeEntry(entry.user_id, { room_code: null });
@@ -294,10 +299,11 @@ export function createTown({ browser, url }) {
         }
       }
       else if (pathname === "/rest/v1/rpc/request_quick_match") {
+        await delivery(id, "search");
         json = matchPlayers(id, request.postDataJSON().p_mode);
         await answer(id, "match");
       }
-      else if (pathname === "/rest/v1/rpc/cancel_quick_match") json = cancelMatch(id);
+      else if (pathname === "/rest/v1/rpc/cancel_quick_match") { await delivery(id, "cancel"); json = cancelMatch(id); }
       else if (pathname === "/rest/v1/quick_match_queue") {
         if (town.queueFails) { status = 400; json = { message: "The queue is closed." }; }
         else json = town.queue.has(id) ? [town.queue.get(id)] : [];

@@ -395,8 +395,13 @@ export const multiplayer: MultiplayerService = {
       if (departingRoom.hostId === id) {
         const { error } = await supabase.from("duel_rooms").delete().eq("code", departingRoom.code);
         if (error) throw explain(error);
-        // Without the room both players wait in the queue again, but this one wants to leave.
-        if (departingRoom.code === matchedCode) await supabase.rpc("cancel_quick_match");
+        // Without the room this player waits in the queue again, but he wants to leave. Somebody who was
+        // faster may have been matched with him already, so that room is closed as well.
+        for (let attempt = 0; departingRoom.code === matchedCode && attempt < 5; attempt++) {
+          const { data } = await supabase.rpc("cancel_quick_match").maybeSingle<RoomRow>();
+          if (!data) break;
+          await supabase.from("duel_rooms").delete().eq("code", data.code);
+        }
       } else if (departingRoom.guestId === id && room) {
         const { error } = await supabase.rpc("leave_duel_room", { p_code: departingRoom.code });
         // PGRST202: the database was set up before this function was added to the README.

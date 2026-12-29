@@ -644,6 +644,8 @@ function resetMultiplayerState() {
 function leaveRoom() {
   if (multiplayerBusy) return;
   return roomAction(async () => {
+    // Nobody who leaves goes on searching, even if the host closes the room in the same moment.
+    quickMatchStatus = "idle";
     try { await multiplayer.leaveRoom(); }
     finally {
       // A failed room mutation must not trap either player on the result screen.
@@ -667,13 +669,14 @@ function acceptQuickMatch(nextRoom: Room) {
   stopQuickMatchSubscription = undefined;
   listenToRoom();
 }
-// The queue still has a player whose rival closed the room, so somebody else can be matched with him.
+// The host has closed the room. The queue only knows the player who waited there, and that was the host,
+// so the guest asks for a rival again.
 function resumeQuickMatch(code: string) {
   if (quickMatchStatus !== "matched") return;
   closedMatch = code;
-  quickMatchStatus = "idle";
+  quickMatchStatus = "searching";
   quickMatchNotice = "";
-  void restoreQuickMatch();
+  restoring = searchQuickMatch().then(() => { if (page === "multiplayer") render(); });
 }
 function followQuickMatch() {
   window.clearInterval(quickMatchTimer);
@@ -681,8 +684,9 @@ function followQuickMatch() {
   stopQuickMatchSubscription?.();
   stopQuickMatchSubscription = multiplayer.subscribeToQuickMatch(nextRoom => { acceptQuickMatch(nextRoom); if (page === "multiplayer") render(); }, message => { quickMatchStatus = "error"; quickMatchNotice = message; if (page === "multiplayer") render(); });
 }
-let restoring: Promise<void> | undefined;
-function restoreQuickMatch() { return restoring = readQuickMatch(); }
+// A search that comes back to this page or goes on by itself. Whatever ends it waits until it is under way.
+let restoring = Promise.resolve();
+function restoreQuickMatch() { return restoring = restoring.then(readQuickMatch); }
 async function readQuickMatch() {
   const hasRoom = () => Boolean(multiplayerRoom) || quickMatchStatus === "matched";
   if (!multiplayer.isConfigured() || hasRoom()) return;
@@ -726,12 +730,14 @@ function stopQuickMatch() {
 }
 // Gives up the place in the queue. A match that was made before that counts.
 async function endQuickMatch() {
+  if (multiplayerRoom) return;
   const nextRoom = await multiplayer.cancelQuickMatch();
   if (nextRoom) acceptQuickMatch(nextRoom);
   else stopQuickMatch();
 }
 function cancelQuickMatch() {
   return roomAction(async () => {
+    await restoring;
     await endQuickMatch();
     if (quickMatchStatus === "idle") quickMatchNotice = "Search cancelled.";
   });
