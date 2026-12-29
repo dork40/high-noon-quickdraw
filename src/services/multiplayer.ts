@@ -616,8 +616,9 @@ export const multiplayer: MultiplayerService = {
     // with the seat that the rival has left.
     for (let attempt = 0; attempt < 5; attempt++) {
       const asked = updates.length;
-      const { data, error } = await (await requireClient()).from("duel_rooms").select().eq("code", code).single<RoomRow>();
+      const { data, error } = await (await requireClient()).from("duel_rooms").select().eq("code", code).maybeSingle<RoomRow>();
       if (error) throw explain(error);
+      if (!data) throw new RoomClosedError();
       const read = mapRoom(data);
       const current = read.roundState.round;
       const actionKey = read.hostId === id ? "hostAction" : "guestAction";

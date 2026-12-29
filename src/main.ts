@@ -664,6 +664,8 @@ function acceptQuickMatch(nextRoom: Room) {
   if (quickMatchStatus === "matched" || nextRoom.code === closedMatch) return;
   multiplayer.enterRoom(nextRoom);
   multiplayerRoom = nextRoom;
+  // What it says there is about the room before this one.
+  multiplayerNotice = "";
   quickMatchStatus = "matched";
   quickMatchStartedAt = undefined;
   window.clearInterval(quickMatchTimer);
@@ -885,6 +887,11 @@ function scheduleReactionFallback(roundId: string) {
   }, 1200);
 }
 
+// The host may have closed the room meanwhile, and Quick Game may have found the next one already.
+function showActionError(room: Room, error: unknown, fallback: string) {
+  if (multiplayerRoom && multiplayerRoom.code !== room.code) return;
+  multiplayerNotice = error instanceof Error ? error.message : fallback;
+}
 async function sendMultiplayerAction(falseStartAction = false) {
   const room = multiplayerRoom;
   const shared = room?.roundState.round;
@@ -904,7 +911,7 @@ async function sendMultiplayerAction(falseStartAction = false) {
     multiplayerRoom = nextRoom;
     if (isHost) await resolveMultiplayerRound(shared.id);
   } catch (error) {
-    if (session === multiplayerSession) multiplayerNotice = error instanceof Error ? error.message : "Unable to send your action.";
+    if (session === multiplayerSession) showActionError(room, error, "Unable to send your action.");
   } finally {
     if (session === multiplayerSession) {
       multiplayerActionBusy = false;
@@ -930,7 +937,7 @@ async function submitTrailScore(result: { score: number; progress: number; accur
     // Trail Trace is resolved only after both score payloads are present.
     if (isHost) await resolveMultiplayerRound(shared.id);
   } catch (error) {
-    if (session === multiplayerSession) multiplayerNotice = error instanceof Error ? error.message : "Unable to submit your trail score.";
+    if (session === multiplayerSession) showActionError(room, error, "Unable to submit your trail score.");
   } finally {
     if (session === multiplayerSession) {
       multiplayerActionBusy = false;
@@ -983,7 +990,7 @@ async function submitBottleScore() {
     if (session !== multiplayerSession) return;
     multiplayerRoom = nextRoom;
     if (isHost) await resolveMultiplayerRound(shared.id);
-  } catch (error) { if (session === multiplayerSession) multiplayerNotice = error instanceof Error ? error.message : "Unable to submit your Bottle Shot score."; }
+  } catch (error) { if (session === multiplayerSession) showActionError(room, error, "Unable to submit your Bottle Shot score."); }
   finally { if (session === multiplayerSession) { multiplayerActionBusy = false; if (page === "game") render(); } }
 }
 
@@ -1095,7 +1102,7 @@ async function sendRpsChoice(choice: RpsChoice) {
   const session = multiplayerSession;
   multiplayerActionBusy = true;
   try { multiplayer.sendLiveAction({ roundId: shared.id, reactionMs: 0, falseStart: false, payload: { choice } }); const nextRoom = await multiplayer.submitRoundAction(shared.id, 0, false, { choice }); if (session !== multiplayerSession) return; multiplayerRoom = nextRoom; if (room.hostId === multiplayerUserId) await resolveMultiplayerRound(shared.id); }
-  catch (error) { if (session === multiplayerSession) multiplayerNotice = error instanceof Error ? error.message : "Unable to lock your choice."; }
+  catch (error) { if (session === multiplayerSession) showActionError(room, error, "Unable to lock your choice."); }
   finally { if (session === multiplayerSession) { multiplayerActionBusy = false; render(); } }
 }
 function finishTrail(result: { score: number; progress: number; accuracy: number }) {
