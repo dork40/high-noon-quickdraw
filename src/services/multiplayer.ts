@@ -31,7 +31,8 @@ export interface MultiplayerService {
   setReady(ready: boolean): Promise<Room>;
   setDisplayName(name: string): Promise<Room>;
   leaveRoom(): Promise<void>;
-  subscribeToRoom(onRoom: (room: Room | null) => void, onError: (message: string) => void): () => void;
+  // onRestored: the channel is back after an error.
+  subscribeToRoom(onRoom: (room: Room | null) => void, onError: (message: string) => void, onRestored: () => void): () => void;
   // Quick Game only finds rooms. The page may have one already when an answer comes, so it decides.
   enterRoom(room: Room): void;
   requestQuickMatch(mode: MultiplayerGameMode): Promise<Room | null>;
@@ -375,22 +376,54 @@ export const multiplayer: MultiplayerService = {
     }
   },
 
-  subscribeToRoom(onRoom, onError) {
+  subscribeToRoom(onRoom, onError, onRestored) {
     if (!room || !client) return () => undefined;
     channel?.unsubscribe();
     const code = room.code;
     updates = [room];
     pastRounds.clear();
-    channel = client.channel(`duel-room-${code}`).on("broadcast", { event: "webrtc" }, payload => { void handleSignal(payload.payload as Signal); }).on("postgres_changes", { event: "*", schema: "public", table: "duel_rooms", filter: `code=eq.${code}` }, payload => {
+    let interrupted = false;
+    const show = (next: Room) => {
+      onRoom(next);
+      void userId().then(id => { if (room?.guestId && room.hostId === id) void ensurePeer(true); });
+    };
+    // The channel does not send again what happened while it was not listening, so the room is read then.
+    const catchUp = async () => {
+      const supabase = await requireClient();
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const known = room;
+        if (channel !== own || known?.code !== code) return;
+        const { data, error } = await supabase.from("duel_rooms").select().eq("code", code).maybeSingle<RoomRow>();
+        if (channel !== own || room?.code !== code) return;
+        if (error) { await new Promise(resolve => window.setTimeout(resolve, 1_000)); continue; }
+        // Something newer may have come in the meantime.
+        if (room !== known) continue;
+        if (!data) { room = null; onRoom(null); return; }
+        const next = mapRoom(data);
+        const changed = !sameRoom(known, next);
+        if (changed) { updates.push(next); if (!takeRoom(next)) return; }
+        // The page may have the room from an answer, but not what an update sets off, such as counting a win.
+        if (changed || interrupted) show(next);
+        interrupted = false;
+        return;
+      }
+    };
+    const own = channel = client.channel(`duel-room-${code}`).on("broadcast", { event: "webrtc" }, payload => { void handleSignal(payload.payload as Signal); }).on("postgres_changes", { event: "*", schema: "public", table: "duel_rooms", filter: `code=eq.${code}` }, payload => {
       if (room?.code !== code) return;
       if (payload.eventType === "DELETE") { room = null; onRoom(null); return; }
       const update = mapRoom(payload.new as RoomRow);
       updates.push(update);
       if (!takeRoom(update)) return;
-      onRoom(update);
-      void userId().then(id => { if (room?.guestId && room.hostId === id) void ensurePeer(true); });
+      show(update);
+    }).on("system", {}, payload => {
+      // Joining is answered a little before the table is followed.
+      if (payload.extension === "postgres_changes" && payload.status === "ok") void catchUp();
     }).subscribe(status => {
-      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") onError("Realtime connection failed. Confirm Realtime is enabled for public.duel_rooms.");
+      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        interrupted = true;
+        onError("Realtime connection failed. Confirm Realtime is enabled for public.duel_rooms.");
+      }
+      if (status === "SUBSCRIBED") { onRestored(); void catchUp(); }
       if (status === "SUBSCRIBED") void userId().then(id => {
         if (room?.guestId && room.hostId === id) window.setTimeout(() => { void ensurePeer(true); }, 300);
         // The host offers a direct connection as soon as the room is full, which is before the guest can hear it.
