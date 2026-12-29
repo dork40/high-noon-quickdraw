@@ -98,7 +98,8 @@ export function createTown({ browser, url }) {
   }
 
   // Makes the next change by this player at once, but keeps the answer to it until the returned function is called.
-  // The same goes for the next "read" of the room or the next "match", the request for a Quick Game.
+  // The same goes for the next "read" of the room, the next look at the own place in the "queue" or the next
+  // "match", the request for a Quick Game.
   // Its "ready" is done as soon as the answer waits.
   function holdAnswer(id, kind = "change") {
     let release, onReady;
@@ -180,6 +181,12 @@ export function createTown({ browser, url }) {
     room = { code: `QCK${234 + matchCount++}`, host_id: rival.user_id, guest_id: id, mode, status: "lobby", round_state: { hostReady: false, guestReady: false }, created_at };
     for (const player of [rival.user_id, id]) changeEntry(player, { room_code: room.code, matched_at: created_at });
     return room;
+  }
+  // Like cancel_quick_match: it is too late for a player who has been matched already.
+  function cancelMatch(id) {
+    if (town.queue.get(id)?.room_code) return room;
+    town.queue.delete(id);
+    return null;
   }
   function changeEntry(id, values) {
     const entry = { ...town.queue.get(id), ...values };
@@ -272,10 +279,11 @@ export function createTown({ browser, url }) {
         json = matchPlayers(id, request.postDataJSON().p_mode);
         await answer(id, "match");
       }
-      else if (pathname === "/rest/v1/rpc/cancel_quick_match") { town.queue.delete(id); json = null; }
+      else if (pathname === "/rest/v1/rpc/cancel_quick_match") json = cancelMatch(id);
       else if (pathname === "/rest/v1/quick_match_queue") {
         if (town.queueFails) { status = 400; json = { message: "The queue is closed." }; }
         else json = town.queue.has(id) ? [town.queue.get(id)] : [];
+        await answer(id, "queue");
       }
       return route.fulfill({ status, headers, contentType: "application/json", body: JSON.stringify(json) });
     });
