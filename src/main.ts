@@ -548,6 +548,7 @@ function listenToRoom() {
     if (current?.id === roundId && multiplayerRoom?.hostId === multiplayerUserId && !current.winner) void resolveMultiplayerRound(roundId);
   });
   const session = multiplayerSession;
+  let channelNotice = "";
   stopRoomSubscription = multiplayer.subscribeToRoom(nextRoom => {
     if (session !== multiplayerSession) return;
     multiplayerRoom = nextRoom;
@@ -564,7 +565,11 @@ function listenToRoom() {
       if (nextRoom.hostId === multiplayerUserId && (nextRoom.roundState.round.hostAction || nextRoom.roundState.round.guestAction) && !nextRoom.roundState.round.winner) void resolveMultiplayerRound(nextRoom.roundState.round.id);
     }
     if (page === "multiplayer" || page === "game") render();
-  }, message => { if (session !== multiplayerSession) return; multiplayerNotice = message; if (page === "multiplayer") render(); });
+  }, message => { if (session !== multiplayerSession) return; multiplayerNotice = channelNotice = message; if (page === "multiplayer") render(); }, () => {
+    if (session !== multiplayerSession || !channelNotice || multiplayerNotice !== channelNotice) return;
+    multiplayerNotice = channelNotice = "";
+    if (page === "multiplayer") render();
+  });
 }
 async function roomAction(action: () => Promise<void>) {
   multiplayerBusy = true; multiplayerNotice = ""; render();

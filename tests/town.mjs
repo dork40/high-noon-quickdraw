@@ -44,9 +44,9 @@ function readBroadcast(message) {
 
 // One room and one queue, shared by the players opened here.
 export function createTown({ browser, url }) {
-  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, holdAnswer, holdUpdates, openPlayer, room: () => room };
-  let room, listeners = [], readers = [], writers = [], heldAnswer, heldUpdates;
-  const held = new Map();
+  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, holdAnswer, holdUpdates, cutLine, holdListening, openPlayer, room: () => room };
+  let room, listeners = [], readers = [], writers = [], heldAnswer, heldUpdates, heldListening, lines = [];
+  const held = new Map(), cut = new Set();
 
   // The filters on the round, such as round_state->round->winner=is.null, or on the whole state.
   function matches(query) {
@@ -126,6 +126,37 @@ export function createTown({ browser, url }) {
     };
   }
 
+  // Interrupts the channel of this player, who still reaches the database, until the returned function is called.
+  // The page tries again by itself, first after a second. What changes until then is not sent later either.
+  function cutLine(id) {
+    cut.add(id);
+    const own = lines.filter(line => line.id === id);
+    lines = lines.filter(line => line.id !== id);
+    listeners = listeners.filter(listener => listener.id !== id);
+    for (const { socket } of own) void socket.close({ code: 3000, reason: "interrupted" });
+    return () => { cut.delete(id); };
+  }
+
+  // Supabase answers a join before it follows the table. This keeps the player's next channel in between
+  // until the returned function is called. Its "joined" is done as soon as the join is answered.
+  function holdListening(id) {
+    let release, onJoined;
+    const wait = new Promise(resolve => { release = resolve; });
+    release.joined = new Promise(resolve => { onJoined = resolve; });
+    heldListening = { id, wait, onJoined };
+    return release;
+  }
+  async function listen(socket, topic, id) {
+    if (heldListening?.id === id) {
+      const { wait, onJoined } = heldListening;
+      heldListening = undefined;
+      onJoined();
+      await wait;
+    }
+    listeners.push({ socket, topic, id });
+    socket.send(JSON.stringify([null, null, topic, "system", { channel: topic, extension: "postgres_changes", message: "Subscribed to PostgreSQL", status: "ok" }]));
+  }
+
   function sendRoom(type) { send("duel_rooms", room, listeners.filter(({ topic }) => topic.includes("duel-room-")), type); }
   function send(table, record, to, type = "UPDATE") {
     const columns = Object.keys(record).map(name => ({ name, type: name === "round_state" ? "jsonb" : "text" }));
@@ -186,19 +217,23 @@ export function createTown({ browser, url }) {
         return route.fulfill({ headers, json: { iceServers: [{ urls: "stun:127.0.0.1:9" }], expiresAt: new Date(Date.now() + 60000).toISOString() } });
       });
     }
-    await page.routeWebSocket(/test\.supabase\.co/, socket => socket.onMessage(message => {
-      const [joinRef, ref, topic, event, payload] = typeof message === "string" ? JSON.parse(message) : readBroadcast(message);
-      if (event === "broadcast" && !(unreachable && payload.payload.type === "ice")) {
-        for (const listener of listeners) if (listener.socket !== socket && listener.topic === topic) listener.socket.send(JSON.stringify([null, null, topic, event, payload]));
-      }
-      let response = {};
-      if (event === "phx_join") {
-        response = { postgres_changes: payload.config.postgres_changes.map((change, index) => ({ id: index + 1, ...change })) };
-        listeners.push({ socket, topic, id });
-      }
-      if (event === "phx_leave") listeners = listeners.filter(listener => listener.socket !== socket || listener.topic !== topic);
-      socket.send(JSON.stringify([joinRef, ref, topic, "phx_reply", { status: "ok", response }]));
-    }));
+    await page.routeWebSocket(/test\.supabase\.co/, socket => {
+      if (cut.has(id)) { void socket.close({ code: 3000, reason: "interrupted" }); return; }
+      lines.push({ socket, id });
+      socket.onMessage(message => {
+        const [joinRef, ref, topic, event, payload] = typeof message === "string" ? JSON.parse(message) : readBroadcast(message);
+        if (event === "broadcast" && !(unreachable && payload.payload.type === "ice")) {
+          for (const listener of listeners) if (listener.socket !== socket && listener.topic === topic) listener.socket.send(JSON.stringify([null, null, topic, event, payload]));
+        }
+        let response = {};
+        if (event === "phx_join") {
+          response = { postgres_changes: payload.config.postgres_changes.map((change, index) => ({ id: index + 1, ...change })) };
+        }
+        if (event === "phx_leave") listeners = listeners.filter(listener => listener.socket !== socket || listener.topic !== topic);
+        socket.send(JSON.stringify([joinRef, ref, topic, "phx_reply", { status: "ok", response }]));
+        if (event === "phx_join") void listen(socket, topic, id);
+      });
+    });
     await page.route(`${supabase}/**`, async route => {
       const request = route.request();
       const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*" };
