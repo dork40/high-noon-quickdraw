@@ -11,7 +11,7 @@ after(async () => { await game?.stop(); });
 beforeEach(() => { town = createTown(game); });
 afterEach(async () => { for (const player of [host, guest]) await player?.context().close(); });
 
-async function meet(mode, clockAhead, options) {
+async function meet(mode, clockAhead, options, compared = true) {
   host = await town.openPlayer(ids.host, { direct: true });
   guest = await town.openPlayer(ids.guest, { direct: true, clockAhead, ...options });
   await host.selectOption("#room-mode", mode);
@@ -22,7 +22,7 @@ async function meet(mode, clockAhead, options) {
   await guest.waitForSelector("#ready-room:enabled");
   await host.waitForFunction(() => document.querySelectorAll(".slots b")[1].textContent !== "OPEN SEAT");
   // The pages need a moment to compare their clocks.
-  await host.waitForTimeout(options?.relayDelay ? options.relayDelay + 1500 : 1500);
+  if (compared) await host.waitForTimeout(options?.relayDelay ? options.relayDelay + 1500 : 1500);
 }
 async function begin(...values) {
   await meet(...values);
@@ -114,5 +114,25 @@ test("the difference to one host does not count for the next", async () => {
   for (const player of [host, guest]) await player.click("#ready-room:enabled");
   const moments = await Promise.all([host, guest].map(player => player.waitForSelector("[data-rps-choice]:enabled", { timeout: 12000 }).then(() => Date.now())));
   assert.ok(Math.abs(moments[0] - moments[1]) < 700, `guest ${moments[1] - moments[0]} ms after the host`);
+  assert.deepEqual(town.errors, []);
+});
+
+// The clocks can also be compared only after the round was dealt. Then the bell moves to its right moment.
+const opens = {
+  "original-quick-draw": '.duel[data-phase="draw"]',
+  "trail-trace": "#trail-canvas:not([data-disabled])",
+  "bottle-shot": "[data-bottle-id]",
+  "rock-paper-scissors": "[data-rps-choice]:enabled",
+};
+for (const [mode, selector] of Object.entries(opens)) test(`${mode} opens for both at once although the clocks are compared after the deal`, async () => {
+  await meet(mode, -4000, { relayDelay: 3500 }, false);
+  await guest.click("#ready-room:enabled");
+  await host.click("#ready-room:enabled");
+  await guest.waitForSelector(mode === "bottle-shot" ? ".bottle-game" : mode === "rock-paper-scissors" ? ".rps-game" : ".duel, .trace-game", { timeout: 6000 });
+  assert.equal(await guest.evaluate(() => sessionStorage.getItem("high-noon-host-clock")), null, "not compared yet");
+  const moments = await Promise.all([host, guest].map(player => player.waitForSelector(selector, { timeout: 15000 }).then(() => Date.now())));
+  assert.ok(Math.abs(moments[0] - moments[1]) < 700, `guest ${moments[1] - moments[0]} ms after the host`);
+  // Nobody chooses, so both hands fall to Rock after seven seconds.
+  if (mode === "rock-paper-scissors") await host.waitForSelector(".rps-game h1:text-is('TIE')", { timeout: 8500 });
   assert.deepEqual(town.errors, []);
 });
