@@ -131,6 +131,10 @@ test("there is no way back without a round", async () => {
 
 test("the buttons fit on a phone", async () => {
   await begin("rock-paper-scissors");
+  // All three buttons are there when the round is over.
+  await sign(host, "rock");
+  await sign(guest, "scissors");
+  await guest.waitForSelector(".result-panel", { timeout: 6000 });
   await guest.setViewportSize({ width: 360, height: 740 });
   await toLobby(guest);
   await guest.waitForSelector("#back-to-duel");
