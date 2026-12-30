@@ -38,6 +38,10 @@ let multiplayerActionBusy = false;
 let sharedStartPending = false;
 let multiplayerSession = 0;
 let multiplayerSignal: { roundId: string; at: number } | undefined;
+// When the bell of the last Quick Draw or Word Duel rings, on this computer's clock. The tab remembers it, so the
+// time of a player who goes to the lobby or loads the page again runs on.
+const bellKey = "high-noon-bell";
+let bell = readBell();
 let tracePoints: TrailPoint[] = [];
 let traceDrawing = false;
 let bottleScoreTotal = 0;
@@ -60,6 +64,14 @@ loadMuted();
 function readStats() {
   try { return JSON.parse(localStorage.getItem("high-noon-stats") ?? "{\"wins\":0,\"losses\":0,\"best\":null}") as { wins: number; losses: number; best: number | null }; }
   catch { return { wins: 0, losses: 0, best: null }; }
+}
+function readBell() {
+  try { return JSON.parse(sessionStorage.getItem(bellKey) ?? "null") as { roundId: string; at: number } | null; }
+  catch { return null; }
+}
+function keepBell(next: { roundId: string; at: number }) {
+  bell = next;
+  try { sessionStorage.setItem(bellKey, JSON.stringify(next)); } catch { /* Storage is optional. */ }
 }
 function saveStats() { try { localStorage.setItem("high-noon-stats", JSON.stringify(stats)); } catch { /* Storage is optional. */ } }
 function readProfile(): PlayerProfile {
@@ -576,9 +588,6 @@ function followRoom(nextRoom: Room) {
 function backToDuel() {
   const shared = multiplayerRoom?.roundState.round;
   if (!shared || multiplayerRoom?.status !== "playing") return;
-  // The bell may have rung while the player was in the lobby. His time runs since then, not since he is back.
-  const late = Date.now() - multiplayer.localTime(shared.startAt);
-  if (late > 0 && multiplayerSignal?.roundId !== shared.id) multiplayerSignal = { roundId: shared.id, at: performance.now() - late };
   followRoom(multiplayerRoom);
   render();
 }
@@ -836,6 +845,8 @@ async function startMultiplayerRound() {
 }
 
 function syncMultiplayerRound(shared: MultiplayerRound) {
+  // Without a timer this page was not waiting for the bell: the round is new to it, or the player was away.
+  const wasWaiting = drawTimer !== undefined;
   clearTimers();
   if (multiplayerSignal?.roundId !== shared.id) multiplayerSignal = undefined;
   if ((shared.gameMode ?? multiplayerRoom?.mode) === "rock-paper-scissors" && shared.decisionEndsAt) {
@@ -865,7 +876,15 @@ function syncMultiplayerRound(shared: MultiplayerRound) {
     return;
   }
   // Room action updates must not restart an already rendered reaction clock.
-  if (multiplayerSignal?.roundId === shared.id) return;
+  if (multiplayerSignal?.roundId === shared.id || shared.winner) return;
+  if (bell?.roundId !== shared.id) {
+    // A round that comes too late over a slow line rings when it is here.
+    keepBell({ roundId: shared.id, at: Math.max(multiplayer.localTime(shared.startAt), Date.now()) });
+  } else if (!wasWaiting && Date.now() > bell.at) {
+    // It rang while the player was away. His time runs since then, not since he is back.
+    multiplayerSignal = { roundId: shared.id, at: performance.now() - (Date.now() - bell.at) };
+    return;
+  }
   const activateSignal = () => {
     const current = multiplayerRoom?.roundState.round;
     if (!current || current.id !== shared.id || current.winner) return;
@@ -876,16 +895,14 @@ function syncMultiplayerRound(shared: MultiplayerRound) {
     playSound("signal");
   };
   // Convert the synchronized wall-clock target to this document's monotonic clock once.
-  const targetAt = performance.now() + Math.max(0, multiplayer.localTime(shared.startAt) - Date.now());
+  const targetAt = performance.now() + Math.max(0, bell!.at - Date.now());
   const armSignal = () => {
     const remaining = targetAt - performance.now();
     if (remaining > 20) { drawTimer = window.setTimeout(armSignal, remaining - 12); return; }
     if (remaining > 0) { drawTimer = window.setTimeout(armSignal, remaining); return; }
     activateSignal();
   };
-  if (!shared.winner) {
-    armSignal();
-  }
+  armSignal();
 }
 
 async function resolveMultiplayerRound(roundId: string) {
