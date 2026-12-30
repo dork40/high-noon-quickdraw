@@ -47,6 +47,9 @@ let traceDrawing = false;
 let bottleScoreTotal = 0;
 let bottleHitIds = new Set<number>();
 let bottleRoundId = "";
+// The points and the broken bottles of the last round in a room. The tab remembers them, so a player who loads the
+// page again keeps his score and no bottle counts twice.
+const bottlesKey = "high-noon-bottles";
 let seriesPlayerWins = 0;
 let seriesOpponentWins = 0;
 // Rock Paper Scissors counts its wins in the same place, so remember whose they are.
@@ -72,6 +75,15 @@ function readBell() {
 function keepBell(next: { roundId: string; at: number }) {
   bell = next;
   try { sessionStorage.setItem(bellKey, JSON.stringify(next)); } catch { /* Storage is optional. */ }
+}
+function readBottles(roundId: string) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(bottlesKey) ?? "null") as { roundId: string; score: number; broken: number[] } | null;
+    return saved?.roundId === roundId ? saved : null;
+  } catch { return null; }
+}
+function keepBottles(roundId: string) {
+  try { sessionStorage.setItem(bottlesKey, JSON.stringify({ roundId, score: bottleScoreTotal, broken: [...bottleHitIds] })); } catch { /* Storage is optional. */ }
 }
 function saveStats() { try { localStorage.setItem("high-noon-stats", JSON.stringify(stats)); } catch { /* Storage is optional. */ } }
 function readProfile(): PlayerProfile {
@@ -878,7 +890,10 @@ function syncMultiplayerRound(shared: MultiplayerRound) {
     return;
   }
   if ((shared.gameMode ?? multiplayerRoom?.mode) === "bottle-shot" && shared.endAt) {
-    if (bottleRoundId !== shared.id) { bottleRoundId = shared.id; bottleScoreTotal = 0; bottleHitIds = new Set(); }
+    if (bottleRoundId !== shared.id) {
+      const saved = readBottles(shared.id);
+      bottleRoundId = shared.id; bottleScoreTotal = saved?.score ?? 0; bottleHitIds = new Set(saved?.broken);
+    }
     const refresh = () => {
       if (page === "game" && !shared.winner) renderCountdown();
       if (Date.now() >= multiplayer.localTime(shared.endAt!)) { void submitBottleScore(); return; }
@@ -1011,7 +1026,10 @@ function shootBottle(id: number) {
   if (!target) return;
   bottleHitIds.add(id);
   bottleScoreTotal += bottleScore(target.kind);
-  if (live) multiplayer.sendLiveAction({ roundId: multiplayerRoom!.roundState.round!.id, reactionMs: 0, falseStart: false, payload: { score: bottleScoreTotal } });
+  if (live) {
+    keepBottles(multiplayerRoom!.roundState.round!.id);
+    multiplayer.sendLiveAction({ roundId: multiplayerRoom!.roundState.round!.id, reactionMs: 0, falseStart: false, payload: { score: bottleScoreTotal } });
+  }
   playSound(target.kind === "red" ? "negative" : "bottle");
   if (!live && round.mode === "bottle-shot") round = { ...round, playerScore: bottleScoreTotal };
   renderKeepingFocus();
@@ -1023,7 +1041,10 @@ function shootBottleMiss() {
   const endAt = live ? multiplayer.localTime(multiplayerRoom!.roundState.round!.endAt!) : round.mode === "bottle-shot" ? round.endAt! : 0;
   if (Date.now() < startAt || Date.now() >= endAt) return;
   bottleScoreTotal += bottleMissPenalty;
-  if (live) multiplayer.sendLiveAction({ roundId: multiplayerRoom!.roundState.round!.id, reactionMs: 0, falseStart: false, payload: { score: bottleScoreTotal } });
+  if (live) {
+    keepBottles(multiplayerRoom!.roundState.round!.id);
+    multiplayer.sendLiveAction({ roundId: multiplayerRoom!.roundState.round!.id, reactionMs: 0, falseStart: false, payload: { score: bottleScoreTotal } });
+  }
   playSound("negative");
   if (!live && round.mode === "bottle-shot") round = { ...round, playerScore: bottleScoreTotal };
   renderKeepingFocus();
@@ -1068,7 +1089,7 @@ function beginRound() {
   }
   if (selectedMode === "bottle-shot") {
     const startAt = Date.now();
-    bottleScoreTotal = 0; bottleHitIds = new Set();
+    bottleRoundId = ""; bottleScoreTotal = 0; bottleHitIds = new Set();
     round = { number, mode: "bottle-shot", phase: "playing", targetSeed: crypto.getRandomValues(new Uint32Array(1))[0]!, startAt, endAt: startAt + bottleRoundMs, playerScore: 0 };
     const refresh = () => {
       if (round.mode !== "bottle-shot" || round.phase !== "playing") return;
