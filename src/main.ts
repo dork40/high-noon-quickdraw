@@ -931,7 +931,8 @@ function syncMultiplayerRound(shared: MultiplayerRound) {
     const refresh = () => {
       const current = multiplayerRoom?.roundState.round;
       if (!current || current.id !== shared.id || current.winner) return;
-      if (Date.now() >= decisionEndsAt) {
+      // Nothing is sent for the player while his clock may be the one that is wrong.
+      if (Date.now() >= decisionEndsAt && multiplayer.clocksCompared()) {
         const mine = multiplayerRoom?.hostId === multiplayerUserId ? current.hostAction : current.guestAction;
         if (!mine) void sendRpsChoice("rock");
         return;
@@ -949,7 +950,7 @@ function syncMultiplayerRound(shared: MultiplayerRound) {
     }
     const refresh = () => {
       if (page === "game" && !shared.winner) renderCountdown();
-      if (Date.now() >= multiplayer.localTime(shared.endAt!)) { void submitBottleScore(); return; }
+      if (Date.now() >= multiplayer.localTime(shared.endAt!) && multiplayer.clocksCompared()) { void submitBottleScore(); return; }
       drawTimer = window.setTimeout(refresh, 250);
     };
     drawTimer = window.setTimeout(refresh, Math.max(0, multiplayer.localTime(shared.startAt) - Date.now()));

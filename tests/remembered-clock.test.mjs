@@ -125,7 +125,7 @@ const opens = {
   "rock-paper-scissors": "[data-rps-choice]:enabled",
 };
 for (const [mode, selector] of Object.entries(opens)) test(`${mode} opens for both at once although the clocks are compared after the deal`, async () => {
-  await meet(mode, -4000, { relayDelay: 3500 }, false);
+  await meet(mode, -4000, { relayDelay: 3500, unanswered: true }, false);
   await guest.click("#ready-room:enabled");
   await host.click("#ready-room:enabled");
   await guest.waitForSelector(mode === "bottle-shot" ? ".bottle-game" : mode === "rock-paper-scissors" ? ".rps-game" : ".duel, .trace-game", { timeout: 6000 });
