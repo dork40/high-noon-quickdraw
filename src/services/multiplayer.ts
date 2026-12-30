@@ -69,6 +69,8 @@ let localUserId: string | null = null;
 let peer: RTCPeerConnection | null = null;
 // Names the current attempt to connect, so that late answers to an earlier one are ignored.
 let link = "";
+// How often in a row a browser has refused a step on the way to the direct connection.
+let refusals = 0;
 // The host's addresses that arrive while the guest still waits for the TURN credentials.
 let earlyCandidates: RTCIceCandidateInit[] = [];
 let dataChannel: RTCDataChannel | null = null;
@@ -144,6 +146,7 @@ function attachDataChannel(next: RTCDataChannel) {
   dataChannel = next;
   next.onopen = () => {
     transport = "connected";
+    refusals = 0;
     if (room && localUserId === room.guestId) sendClockPing(0);
   };
   next.onclose = () => { if (dataChannel === next && transport === "connected") transport = "fallback"; };
@@ -198,6 +201,19 @@ async function sendSignal(payload: Record<string, unknown>) {
   if (channel) await channel.send({ type: "broadcast", event: "webrtc", payload });
 }
 
+// A browser can refuse a step of the handshake although nothing is wrong with it. The next attempt usually works, and
+// without one the page would wait for this connection for good.
+function giveUpLink(attempt: string) {
+  if (link !== attempt) return;
+  closePeer();
+  if (++refusals > 3) return;
+  window.setTimeout(() => {
+    if (link || !room?.guestId) return;
+    if (room.hostId === localUserId) void ensurePeer(true);
+    else void sendSignal({ type: "hello" });
+  }, 300);
+}
+
 async function ensurePeer(initiator: boolean, attempt: string = crypto.randomUUID()) {
   if (!room?.guestId || link || typeof RTCPeerConnection === "undefined") return;
   link = attempt;
@@ -209,13 +225,13 @@ async function ensurePeer(initiator: boolean, attempt: string = crypto.randomUUI
   peer.onicecandidate = event => { if (event.candidate) void sendSignal({ type: "ice", link: attempt, candidate: event.candidate.toJSON() }); };
   peer.onconnectionstatechange = () => { if (link === attempt && peer && ["failed", "disconnected", "closed"].includes(peer.connectionState)) transport = "fallback"; };
   peer.ondatachannel = event => attachDataChannel(event.channel);
-  if (initiator) {
+  if (initiator) try {
     attachDataChannel(peer.createDataChannel("high-noon-actions", { ordered: true }));
     const offer = await peer.createOffer();
     if (link !== attempt) return;
     await peer.setLocalDescription(offer);
     await sendSignal({ type: "offer", link: attempt, sdp: offer });
-  }
+  } catch { giveUpLink(attempt); }
 }
 
 async function handleSignal(payload: Signal) {
@@ -231,14 +247,16 @@ async function handleSignal(payload: Signal) {
     const attempt = payload.link ?? crypto.randomUUID();
     await ensurePeer(false, attempt); if (!peer || link !== attempt) return;
     const current = peer;
-    await current.setRemoteDescription(payload.sdp);
-    if (link !== attempt) return;
-    for (const candidate of earlyCandidates.splice(0)) void current.addIceCandidate(candidate).catch(() => undefined);
-    const answer = await current.createAnswer();
-    if (link !== attempt) return;
-    await current.setLocalDescription(answer); await sendSignal({ type: "answer", link: attempt, sdp: answer });
+    try {
+      await current.setRemoteDescription(payload.sdp);
+      if (link !== attempt) return;
+      for (const candidate of earlyCandidates.splice(0)) void current.addIceCandidate(candidate).catch(() => undefined);
+      const answer = await current.createAnswer();
+      if (link !== attempt) return;
+      await current.setLocalDescription(answer); await sendSignal({ type: "answer", link: attempt, sdp: answer });
+    } catch { giveUpLink(attempt); }
   } else if (payload.link && payload.link !== link) return;
-  else if (payload.type === "answer" && initiator && payload.sdp && peer) await peer.setRemoteDescription(payload.sdp);
+  else if (payload.type === "answer" && initiator && payload.sdp && peer) { const attempt = link; await peer.setRemoteDescription(payload.sdp).catch(() => giveUpLink(attempt)); }
   else if (payload.type === "ice" && payload.candidate) {
     if (peer) await peer.addIceCandidate(payload.candidate).catch(() => undefined);
     else if (link) earlyCandidates.push(payload.candidate);
@@ -474,6 +492,7 @@ export const multiplayer: MultiplayerService = {
   subscribeToRoom(onRoom, onError, onRestored) {
     if (!room || !client) return () => undefined;
     channel?.unsubscribe();
+    refusals = 0;
     const code = room.code;
     updates.push(room);
     pastRounds.clear();
