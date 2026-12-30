@@ -1,7 +1,9 @@
 name: Build
 
+# A branch is tested once it has a pull request, together with what is on master then. On push as well it would run twice.
 on:
   push:
+    branches: [master]
   pull_request:
 
 jobs:
