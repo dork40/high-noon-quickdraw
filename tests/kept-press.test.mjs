@@ -69,15 +69,16 @@ test("what the rival did shows up after a release beside the button", async () =
   assert.equal(town.room().round_state.guestReady, false);
 });
 
-test("a room that is closed during the click is gone at once, and the click starts nothing", async () => {
+for (const name of ["guest", "host"]) test(`the duel is gone at once when the rival of the ${name} leaves during the click`, async () => {
   await begin();
-  await hold(guest, sign("paper"));
-  await host.click('[data-page="multiplayer"]');
-  await host.click("#leave-room:enabled");
-  await guest.waitForSelector("#create-room", { timeout: 3000 });
-  await guest.mouse.up();
-  await guest.waitForTimeout(300);
-  assert.match(await guest.locator(".lobby").innerText(), /The host left the room/);
+  const [player, rival] = named(name);
+  await hold(player, sign("paper"));
+  await rival.click('[data-page="multiplayer"]');
+  await rival.click("#leave-room:enabled");
+  await player.waitForSelector(".lobby", { timeout: 3000 });
+  await player.mouse.up();
+  await player.waitForTimeout(300);
+  assert.match(await player.locator(".lobby").innerText(), name === "guest" ? /The host left the room/ : /Your rival left the room/);
   assert.deepEqual(town.errors, []);
 });
 
