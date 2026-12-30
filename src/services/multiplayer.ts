@@ -81,7 +81,6 @@ let readRoom: (() => Promise<void>) | undefined;
 const pastRounds = new Set<string>();
 // The page has the room from an answer, and the channel has not brought it yet.
 let ahead = false;
-let hostClockOffsetMs = 0;
 let bestClockRoundTripMs = Infinity;
 let clockPingTimer: number | undefined;
 
@@ -109,6 +108,22 @@ function keepSeat(next: Seat | null) {
 // A phone may drop a tab in the background without another word.
 for (const event of ["pagehide", "visibilitychange"]) window.addEventListener(event, () => { if (seat) keepSeat(seat); });
 
+// How far the host's clock is ahead of this one. It belongs to the room, and the tab remembers it, because a page
+// that was loaded again needs it before a new direct connection can measure it.
+const hostClockKey = "high-noon-host-clock";
+let hostClock = readHostClock();
+function readHostClock() {
+  try { return JSON.parse(sessionStorage.getItem(hostClockKey) ?? "null") as { code: string; offsetMs: number } | null; }
+  catch { return null; }
+}
+function keepHostClock(next: { code: string; offsetMs: number }) {
+  hostClock = next;
+  try { sessionStorage.setItem(hostClockKey, JSON.stringify(next)); } catch { /* Storage is optional. */ }
+}
+function hostClockOffsetMs() {
+  return room && room.guestId === localUserId && hostClock?.code === room.code ? hostClock.offsetMs : 0;
+}
+
 function closePeer() {
   dataChannel?.close(); dataChannel = null;
   peer?.close(); peer = null;
@@ -117,7 +132,7 @@ function closePeer() {
   peerActions.clear();
   window.clearTimeout(clockPingTimer);
   clockPingTimer = undefined;
-  hostClockOffsetMs = 0;
+  // The next connection measures the clocks again. Until then the last difference counts.
   bestClockRoundTripMs = Infinity;
   transport = typeof RTCPeerConnection === "undefined" ? "unavailable" : "fallback";
 }
@@ -145,7 +160,7 @@ function attachDataChannel(next: RTCDataChannel) {
         // The lowest-RTT sample is least distorted by queueing on either peer.
         if (roundTrip >= 0 && roundTrip < bestClockRoundTripMs) {
           bestClockRoundTripMs = roundTrip;
-          hostClockOffsetMs = Math.round(hostNow - (sentAt + roundTrip / 2));
+          keepHostClock({ code: room.code, offsetMs: Math.round(hostNow - (sentAt + roundTrip / 2)) });
         }
         return;
       }
@@ -695,8 +710,8 @@ export const multiplayer: MultiplayerService = {
   transportStatus: () => transport,
   turnStatus: () => authority.turnStatus,
   // The times of a round are on the host's clock. The guest converts them when reading and writing.
-  localTime: shared => Date.parse(shared) - (room?.guestId === localUserId ? hostClockOffsetMs : 0),
-  sharedTime: local => new Date(local + (room?.guestId === localUserId ? hostClockOffsetMs : 0)).toISOString(),
+  localTime: shared => Date.parse(shared) - hostClockOffsetMs(),
+  sharedTime: local => new Date(local + hostClockOffsetMs()).toISOString(),
 };
 
 function resolveRpsWinner(host: RpsChoice, guest: RpsChoice) {
