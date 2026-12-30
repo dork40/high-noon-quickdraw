@@ -30,7 +30,7 @@ async function begin(mode, opened) {
 const skipTime = (player, ms) => player.evaluate(ms => { const now = Date.now; Date.now = () => now() + ms; }, ms);
 
 async function trace(player) {
-  await player.locator("#trail-canvas").scrollIntoViewIfNeeded();
+  // In one go, because the page can be redrawn in between when something comes from the rival.
   await player.evaluate(() => {
     // The line is drawn in one colour, so it can be followed without knowing the seed.
     const canvas = document.querySelector("#trail-canvas"), box = canvas.getBoundingClientRect();
