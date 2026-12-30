@@ -390,7 +390,9 @@ let pointerHeld = false;
 document.addEventListener("pointerdown", () => { pointerHeld = true; }, true);
 for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, () => { pointerHeld = false; }, true);
 window.addEventListener("blur", () => { pointerHeld = false; });
-function renderCountdown() { if (!pointerHeld) renderKeepingFocus(); }
+// Most ticks change nothing that the page shows, and a new button under the mouse starts its hover movement again.
+let drawnView = "";
+function renderCountdown() { if (!pointerHeld && gameView() !== drawnView) renderKeepingFocus(); }
 
 // A redraw also drops the keyboard focus, so put it back on the same button. A bottle that is gone
 // hands it to the next one, and an empty range keeps it until new bottles are up.
@@ -444,7 +446,8 @@ function render() {
   leaveEndedGame();
   const restoreRoomForm = keepRoomForm();
   const typedWord = root.querySelector<HTMLInputElement>("#word-input")?.value;
-  root.innerHTML = page === "home" ? homeView() : page === "mode-select" ? modeSelectView() : page === "game" ? gameView() : page === "multiplayer" ? multiplayerView() : page === "profile" ? profileView() : howToView();
+  drawnView = page === "home" ? homeView() : page === "mode-select" ? modeSelectView() : page === "game" ? gameView() : page === "multiplayer" ? multiplayerView() : page === "profile" ? profileView() : howToView();
+  root.innerHTML = drawnView;
   if (page === "game" && (mode === "showdown-series" || multiplayerRoom?.mode === "showdown-series")) {
     const shared = multiplayerRoom?.roundState.round;
     const hostView = multiplayerRoom?.hostId === multiplayerUserId;
