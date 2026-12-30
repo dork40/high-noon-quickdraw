@@ -404,8 +404,10 @@ export const multiplayer: MultiplayerService = {
     const id = await userId();
     if (!room || (room.hostId !== id && room.guestId !== id)) throw new MultiplayerError("You are not seated in this room.");
     return changeRoom(current => {
-      // The round began before the button was pressed, so it is too late to change anything.
-      if (current.status === "playing" && current.roundState.round?.id !== knownRound) return null;
+      // READY UP is about the next round. One that is still being played, or that began before the button was
+      // pressed, goes on.
+      const { round } = current.roundState;
+      if (current.status === "playing" && (round?.id !== knownRound || !round?.winner)) return null;
       const state = { ...current.roundState, [current.hostId === id ? "hostReady" : "guestReady"]: ready };
       return { round_state: state, status: current.guestId && state.hostReady && state.guestReady ? "ready" : "lobby" };
     });
