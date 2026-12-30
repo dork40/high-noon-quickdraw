@@ -48,6 +48,8 @@ export interface MultiplayerService {
   resolveRound(roundId: string, allowSingleReaction?: boolean): Promise<Room>;
   sendLiveAction(event: { roundId: string; reactionMs: number; falseStart: boolean; payload?: Partial<{ score: number; progress: number; accuracy: number; reachedEnd: boolean; choice: RpsChoice }> }): boolean;
   onLiveEvent(listener: (event: { roundId: string }) => void): () => void;
+  // The guest's page knows better than before how far the host's clock is off.
+  onClock(listener: () => void): void;
   transportStatus(): "connecting" | "connected" | "fallback" | "unavailable";
   turnStatus(): typeof authority.turnStatus;
   localTime(shared: string): number;
@@ -72,6 +74,7 @@ let earlyCandidates: RTCIceCandidateInit[] = [];
 let dataChannel: RTCDataChannel | null = null;
 let transport: "connecting" | "connected" | "fallback" | "unavailable" = typeof RTCPeerConnection === "undefined" ? "unavailable" : "fallback";
 let liveListener: ((event: { roundId: string }) => void) | undefined;
+let clockListener: (() => void) | undefined;
 const peerActions = new Map<string, { hostAction?: MultiplayerRound["hostAction"]; guestAction?: MultiplayerRound["guestAction"] }>();
 // The room as each update over the channel had it, in the order of the database.
 let updates: Room[] = [];
@@ -160,7 +163,9 @@ function attachDataChannel(next: RTCDataChannel) {
         // The lowest-RTT sample is least distorted by queueing on either peer.
         if (roundTrip >= 0 && roundTrip < bestClockRoundTripMs) {
           bestClockRoundTripMs = roundTrip;
+          const known = hostClockOffsetMs();
           keepHostClock({ code: room.code, offsetMs: Math.round(hostNow - (sentAt + roundTrip / 2)) });
+          if (hostClockOffsetMs() !== known) clockListener?.();
         }
         return;
       }
@@ -707,6 +712,7 @@ export const multiplayer: MultiplayerService = {
   },
   sendLiveAction(event) { if (transport !== "connected" || !dataChannel) return false; try { dataChannel.send(JSON.stringify({ type: "action", event })); return true; } catch { transport = "fallback"; return false; } },
   onLiveEvent(listener) { liveListener = listener; return () => { if (liveListener === listener) liveListener = undefined; }; },
+  onClock(listener) { clockListener = listener; },
   transportStatus: () => transport,
   turnStatus: () => authority.turnStatus,
   // The times of a round are on the host's clock. The guest converts them when reading and writing.

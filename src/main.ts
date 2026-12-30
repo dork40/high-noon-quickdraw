@@ -594,6 +594,14 @@ function backToDuel() {
   followRoom(multiplayerRoom);
   render();
 }
+// The clocks were compared after the round was dealt, so its times change on this computer's clock. A bell that has
+// rung stays as it is.
+function correctRound() {
+  const shared = multiplayerRoom?.roundState.round;
+  if (!shared || multiplayerRoom?.status !== "playing" || shared.winner || multiplayerSignal?.roundId === shared.id) return;
+  if (bell?.roundId === shared.id && Date.now() < bell.at) keepBell({ roundId: shared.id, at: Math.max(multiplayer.localTime(shared.startAt), Date.now()) });
+  if (page === "game") syncMultiplayerRound(shared);
+}
 function listenToRoom() {
   stopRoomSubscription?.();
   multiplayer.onLiveEvent(({ roundId }) => {
@@ -601,6 +609,7 @@ function listenToRoom() {
     // Peer delivery prompts the host to resolve from its local hint without waiting for a DB subscription.
     if (current?.id === roundId && multiplayerRoom?.hostId === multiplayerUserId && !current.winner) void resolveMultiplayerRound(roundId);
   });
+  multiplayer.onClock(correctRound);
   const session = multiplayerSession;
   let channelNotice = "";
   stopRoomSubscription = multiplayer.subscribeToRoom(nextRoom => {
