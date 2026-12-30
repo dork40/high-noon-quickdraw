@@ -478,8 +478,18 @@ function leaveEndedGame() {
   inLiveGame = live;
 }
 
+// A new canvas begins with an empty line. While a player draws, the page only changes when his trail is gone from it
+// or closed. Whatever else is new, such as the score of his rival, waits until he lets go.
+const trailCanvas = (view: string) => view.match(/<canvas [^>]*>/)?.[0];
+let trailWaits = false;
+
 function render() {
   leaveEndedGame();
+  if (traceDrawing && page === "game") {
+    const trail = trailCanvas(gameView());
+    if (trail && trail === trailCanvas(drawnView)) { trailWaits = true; return; }
+  }
+  trailWaits = false;
   const restoreRoomForm = keepRoomForm();
   const typedWord = root.querySelector<HTMLInputElement>("#word-input")?.value;
   drawnView = page === "home" ? homeView() : page === "mode-select" ? modeSelectView() : page === "game" ? gameView() : page === "multiplayer" ? multiplayerView() : page === "profile" ? profileView() : howToView();
@@ -589,6 +599,7 @@ function setupTrailCanvas(canvas: HTMLCanvasElement) {
     if (!isValidTrailScore(result)) { multiplayerNotice = "Trace must reach the end with at least 55% accuracy. Try again."; tracePoints = []; drawTrailCanvas(context, canvas.clientWidth, canvas.clientHeight, trail, tracePoints); if (page === "game") render(); return; }
     if (multiplayerRoom?.status === "playing") void submitTrailScore(result);
     else finishTrail(result);
+    if (trailWaits) render();
   };
   canvas.onpointerup = complete;
   canvas.onpointercancel = complete;
