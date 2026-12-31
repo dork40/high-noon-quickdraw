@@ -427,7 +427,7 @@ document.addEventListener("pointerdown", () => { pointerHeld = true; }, true);
 // With the menu of the right button open, the release never comes.
 for (const type of ["pointerup", "pointercancel", "contextmenu"]) document.addEventListener(type, letGo, true);
 window.addEventListener("blur", letGo);
-// So does what comes from the rival, unless the button belongs to a room, a rival, a round or a page that is gone.
+// So does what comes from the rival or is said about the channel, unless the button belongs to a room, a rival, a round or a page that is gone.
 let roomWaits = false;
 let drawnPlace = "";
 const place = () => [page, multiplayerRoom?.code, multiplayerRoom?.guestId, multiplayerRoom?.status, multiplayerRoom?.roundState.round?.id].join();
@@ -685,10 +685,10 @@ function listenToRoom() {
     else if (nextRoom.guestId && multiplayerNotice === rivalLeftNotice) multiplayerNotice = "";
     if (nextRoom) followRoom(nextRoom);
     if (page === "multiplayer" || page === "game") renderRoom();
-  }, message => { if (session !== multiplayerSession) return; multiplayerNotice = channelNotice = message; if (page === "multiplayer") render(); }, () => {
+  }, message => { if (session !== multiplayerSession) return; multiplayerNotice = channelNotice = message; if (page === "multiplayer") renderRoom(); }, () => {
     if (session !== multiplayerSession || !channelNotice || multiplayerNotice !== channelNotice) return;
     multiplayerNotice = channelNotice = "";
-    if (page === "multiplayer") render();
+    if (page === "multiplayer") renderRoom();
   });
 }
 async function roomAction(action: () => Promise<void>) {
