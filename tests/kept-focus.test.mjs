@@ -83,6 +83,34 @@ for (const key of ["Enter", "Space"]) test(`READY UP is pressed with ${key} and 
   assert.ok(await focused(guest, "#ready-room"));
 });
 
+for (const key of ["Enter", "Space"]) test(`after CREATE ROOM and JOIN ROOM with ${key} the focus is on READY UP`, async () => {
+  await tabTo(host, "#create-room");
+  await host.keyboard.press(key);
+  await host.waitForSelector("#ready-room:enabled");
+  assert.ok(await focused(host, "#ready-room"));
+  await guest.fill("#room-code", "ABC234");
+  await tabTo(guest, "#join-room");
+  await guest.keyboard.press(key);
+  await guest.waitForSelector("#ready-room:enabled");
+  assert.ok(await focused(guest, "#ready-room"));
+  assert.equal(town.room().round_state.guestReady, false);
+});
+
+test("after a mouse click on CREATE ROOM, or for a player who has moved on meanwhile, the focus is not put on READY UP", async () => {
+  await host.click("#create-room:enabled");
+  await host.waitForSelector("#ready-room:enabled");
+  assert.ok(await focused(host, "body"));
+  const release = town.holdJoin(ids.guest);
+  await guest.fill("#room-code", "ABC234");
+  await tabTo(guest, "#join-room");
+  await guest.keyboard.press("Enter");
+  await release.sent;
+  await guest.focus('nav [data-page="profile"]');
+  release();
+  await guest.waitForSelector("#ready-room:enabled");
+  assert.ok(await focused(guest, 'nav [data-page="profile"]'));
+});
+
 test("READY UP is pressed once while Enter is held down", async () => {
   await meet();
   await tabTo(guest, "#ready-room");

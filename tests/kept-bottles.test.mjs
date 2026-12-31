@@ -32,7 +32,7 @@ async function begin() {
   await host.waitForFunction(() => document.querySelectorAll(".slots b")[1].textContent !== "OPEN SEAT");
   await deal();
 }
-// The six bottles change every 1.5 seconds, and the page draws them up to 0.25 seconds later. Begin with six new ones.
+// The six bottles change every 1.5 seconds. Begin with six new ones.
 async function freshBottles(player) {
   const since = Date.now() - Date.parse(shared().startAt);
   await player.waitForTimeout(1500 - since % 1500 + 350);

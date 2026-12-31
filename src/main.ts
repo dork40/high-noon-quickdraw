@@ -423,7 +423,8 @@ function resultPanel() {
 // A redraw replaces the button under the pointer, and the browser drops a click whose button is gone
 // before it is released. The countdowns wait for the release.
 let pointerHeld = false;
-document.addEventListener("pointerdown", () => { pointerHeld = true; focusWaits = undefined; }, true);
+let pressedAt = 0;
+document.addEventListener("pointerdown", () => { pointerHeld = true; pressedAt = Date.now(); focusWaits = undefined; }, true);
 // With the menu of the right button open, the release never comes.
 for (const type of ["pointerup", "pointercancel", "contextmenu"]) document.addEventListener(type, letGo, true);
 window.addEventListener("blur", () => { keyHeld = false; letGo(); });
@@ -560,7 +561,7 @@ function render() {
   restoreRoomForm?.();
   root.querySelectorAll<HTMLElement>("[data-page]").forEach(button => button.addEventListener("click", () => nav(button.dataset.page as Page)));
   root.querySelectorAll<HTMLElement>("[data-mode]").forEach(button => button.addEventListener("click", () => { mode = button.dataset.mode as GameMode; render(); }));
-  root.querySelector("#sound-toggle")?.addEventListener("click", () => { toggleMuted(); render(); });
+  root.querySelector("#sound-toggle")?.addEventListener("click", () => { toggleMuted(); renderKeepingFocus(); });
   root.querySelectorAll<HTMLButtonElement>("[data-rps-choice]").forEach(button => button.addEventListener("click", () => chooseRps(button.dataset.rpsChoice as RpsChoice)));
   root.querySelectorAll<HTMLElement>("[data-ai-difficulty]").forEach(button => button.addEventListener("click", () => { aiDifficulty = button.dataset.aiDifficulty as AiDifficulty; render(); }));
   root.querySelector("#start-ai-duel")?.addEventListener("click", () => nav("game"));
@@ -568,7 +569,7 @@ function render() {
   root.querySelector(".bottle-range")?.addEventListener("click", event => {
     if (!(event.target instanceof Element) || !event.target.closest("[data-bottle-id]")) shootBottleMiss();
   });
-  root.querySelectorAll<HTMLButtonElement>("[data-bottle-id]").forEach(button => button.addEventListener("click", event => { event.stopPropagation(); shootBottle(Number(button.dataset.bottleId)); }));
+  root.querySelectorAll<HTMLButtonElement>("[data-bottle-id]").forEach(button => button.addEventListener("click", event => { event.stopPropagation(); shootBottle(Number(button.dataset.bottleId), event.detail ? pressedAt : Date.now()); }));
   root.querySelector<HTMLFormElement>("#word-form")?.addEventListener("submit", event => { event.preventDefault(); submitWord(); });
   root.querySelector("#create-room")?.addEventListener("click", () => void createRoom());
   root.querySelector("#join-room")?.addEventListener("click", () => void joinRoom());
@@ -730,7 +731,11 @@ function enterPrivateRoom(enter: () => Promise<void>) {
       multiplayerNotice = quickMatchStatus === "matched" ? "Quick Game found a rival first. Leave this room to open or join a private one." : `You still have your seat in room ${multiplayerRoom.code}. Leave it to open or join another one.`;
       return;
     }
-    try { await enter(); } catch (error) {
+    try {
+      await enter();
+      // The button that was pressed with the keyboard is gone now. READY UP is next.
+      if (focusWaits) focusWaits = { selector: "#ready-room", place: 0 };
+    } catch (error) {
       if (searching && !multiplayerRoom) await searchQuickMatch(startedAt);
       if (!multiplayerRoom) throw error;
     }
@@ -975,7 +980,7 @@ function syncMultiplayerRound(shared: MultiplayerRound) {
     const refresh = () => {
       if (page === "game" && !shared.winner) renderCountdown();
       if (Date.now() >= multiplayer.localTime(shared.endAt!) && multiplayer.clocksCompared()) { void submitBottleScore(); return; }
-      drawTimer = window.setTimeout(refresh, 250);
+      drawTimer = window.setTimeout(refresh, untilNextLook(multiplayer.localTime(shared.startAt)));
     };
     drawTimer = window.setTimeout(refresh, Math.max(0, multiplayer.localTime(shared.startAt) - Date.now()));
     return;
@@ -1092,12 +1097,15 @@ async function submitTrailScore(result: { score: number; progress: number; accur
   }
 }
 
-function shootBottle(id: number) {
+// The page looks at the clock four times a second, and at the moment the bottles change.
+function untilNextLook(startAt: number) { return Math.min(250, Math.ceil(bottleTargetMs - (Date.now() - startAt) % bottleTargetMs)); }
+// The bottles stay on the page while the mouse button is down, so the one that was up when it went down counts.
+function shootBottle(id: number, aimedAt: number) {
   const live = multiplayerRoom?.status === "playing";
   const seed = live ? multiplayerRoom!.roundState.round!.targetSeed! : round.mode === "bottle-shot" ? round.targetSeed : 0;
   const startAt = live ? multiplayer.localTime(multiplayerRoom!.roundState.round!.startAt) : round.mode === "bottle-shot" ? round.startAt! : 0;
   const endAt = live ? multiplayer.localTime(multiplayerRoom!.roundState.round!.endAt!) : round.mode === "bottle-shot" ? round.endAt! : 0;
-  const activeWave = Math.floor((Date.now() - startAt) / bottleTargetMs);
+  const activeWave = Math.floor((aimedAt - startAt) / bottleTargetMs);
   const firstActiveId = activeWave * bottlesPerWave;
   if (Date.now() < startAt || Date.now() >= endAt || id < firstActiveId || id >= firstActiveId + bottlesPerWave || bottleHitIds.has(id)) return;
   const target = createBottleSchedule(seed)[id];
@@ -1172,7 +1180,7 @@ function beginRound() {
     const refresh = () => {
       if (round.mode !== "bottle-shot" || round.phase !== "playing") return;
       if (Date.now() >= round.endAt!) { finishBottleRound(); return; }
-      renderCountdown(); drawTimer = window.setTimeout(refresh, 250);
+      renderCountdown(); drawTimer = window.setTimeout(refresh, untilNextLook(startAt));
     };
     render(); drawTimer = window.setTimeout(refresh, 250);
     return;
@@ -1285,7 +1293,8 @@ function takeAction(allowFalseStart = false) {
   if (multiplayerRoom?.status === "playing") {
     const shared = multiplayerRoom.roundState.round;
     const early = shared && multiplayerSignal?.roundId !== shared.id;
-    if (shared && (!early || allowFalseStart)) void sendMultiplayerAction(early);
+    // The other games are played with a word, a line, a bottle or a sign.
+    if (shared && (early ? allowFalseStart : (shared.gameMode ?? multiplayerRoom.mode) === "original-quick-draw")) void sendMultiplayerAction(early);
     return;
   }
   if (round.phase === "menu" || round.phase === "result") mode === "showdown-series" ? startSeriesRound() : beginRound();
@@ -1315,17 +1324,29 @@ function finish(result: DuelResult) {
   render();
 }
 
+// From the wait until his shot the space bar is the player's trigger, whatever has the focus.
+function drawUnderWay() {
+  const shared = multiplayerRoom?.status === "playing" ? multiplayerRoom.roundState.round : undefined;
+  if (!shared) return (round.mode === "original-quick-draw" || round.mode === "ghost-challenge") && (round.phase === "waiting" || round.phase === "draw");
+  const mine = multiplayerRoom!.hostId === multiplayerUserId ? shared.hostAction : shared.guestAction;
+  return (shared.gameMode ?? multiplayerRoom!.mode) === "original-quick-draw" && !mine && !shared.winner;
+}
+// A click with the mouse leaves the focus on its button when the page is not redrawn, as FULL SCREEN does. Nobody has
+// chosen that one for the space bar.
+let clicked: EventTarget | null = null;
+document.addEventListener("click", event => { if (event.detail) clicked = document.activeElement; }, true);
+document.addEventListener("focusin", event => { if (event.target !== clicked) clicked = null; });
 document.addEventListener("keydown", event => {
-  if (page === "multiplayer" && event.target instanceof HTMLButtonElement) {
-    if (event.code === "Space" && !event.repeat) keyHeld = true;
-    // The focus stays on READY UP now, and a held Enter would press it again and again.
-    if (event.key === "Enter" && event.repeat) event.preventDefault();
-  }
-  if (event.code !== "Space" || event.repeat || page !== "game" || document.activeElement?.tagName === "INPUT") return;
+  const button = event.target instanceof HTMLButtonElement ? event.target : undefined;
+  if (button && page === "multiplayer" && event.code === "Space" && !event.repeat) keyHeld = true;
+  // The focus stays on READY UP and MUTE, and a held Enter would press them again and again.
+  if (button && (page === "multiplayer" || button.id === "sound-toggle") && event.key === "Enter" && event.repeat) event.preventDefault();
+  if (event.code !== "Space" || page !== "game" || document.activeElement?.tagName === "INPUT") return;
   event.preventDefault();
-  // Space chooses a focused sign or bottle now, not on release: a redraw may come in between.
-  const choice = document.activeElement?.closest<HTMLButtonElement>("[data-rps-choice], [data-bottle-id]");
-  if (choice) choice.click(); else takeAction();
+  if (event.repeat) return;
+  // Space presses the focused button now, not on release: a redraw may come in between.
+  const pressed = button?.matches("[data-rps-choice], [data-bottle-id]") || (button && button !== clicked && button.id !== "shot-button" && !drawUnderWay());
+  if (pressed) button!.click(); else takeAction();
 });
 mobileViewport.addEventListener("change", () => { if (page === "game") render(); });
 document.addEventListener("fullscreenchange", updateFullscreenToggle);
