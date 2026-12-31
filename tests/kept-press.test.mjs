@@ -1,4 +1,4 @@
-// Something comes from the rival while a player holds a button down. The page may only draw the button again after the
+// Something comes from the rival, or the channel is interrupted, while a player holds a button down. The page may only draw the button again after the
 // release, or the browser drops the click.
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, test } from "node:test";
@@ -87,4 +87,44 @@ test("the page goes on after a click with the right button", async () => {
   await hold(guest, "#ready-room:enabled", { button: "right" });
   await host.click("#ready-room:enabled");
   await guest.waitForFunction(() => document.querySelector(".slots small").textContent === "READY", undefined, { timeout: 2000 });
+});
+
+const reported = player => player.waitForFunction(() => document.querySelector(".lobby-message").textContent.startsWith("Realtime connection failed"), undefined, { timeout: 2000 });
+async function counted(name) {
+  await named(name)[0].waitForFunction(() => document.querySelector("#ready-room")?.textContent === "NOT READY", undefined, { timeout: 3000 });
+  assert.equal(town.room().round_state[`${name}Ready`], true);
+  assert.deepEqual(town.errors, []);
+}
+
+for (const name of ["guest", "host"]) test(`READY UP of the ${name} counts although the channel is interrupted during the click`, async () => {
+  const [player] = named(name);
+  await hold(player, "#ready-room:enabled");
+  town.cutLine(ids[name]);
+  await player.waitForTimeout(500);
+  await player.mouse.up();
+  await counted(name);
+});
+
+for (const name of ["guest", "host"]) test(`READY UP of the ${name} counts although the interruption ends during the click`, async () => {
+  const [player] = named(name);
+  const restore = town.cutLine(ids[name]);
+  await reported(player);
+  const listen = town.holdListening(ids[name]);
+  await hold(player, "#ready-room:enabled");
+  restore();
+  await listen.joined;
+  listen();
+  await player.waitForTimeout(500);
+  await player.mouse.up();
+  await counted(name);
+});
+
+test("the interruption is reported after a release beside the button", async () => {
+  await hold(guest, "#ready-room:enabled");
+  town.cutLine(ids.guest);
+  await guest.waitForTimeout(500);
+  await guest.mouse.move(5, 5);
+  await guest.mouse.up();
+  await reported(guest);
+  assert.equal(town.room().round_state.guestReady, false);
 });
