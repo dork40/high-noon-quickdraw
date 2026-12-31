@@ -218,7 +218,9 @@ export function createTown({ browser, url }) {
   // clockAhead: how many milliseconds the clock of this player is ahead.
   // relayDelay: the player has a ticket for the TURN server and gets the credentials after so many milliseconds.
   // unreachable: the rival never hears the addresses of this player.
-  async function openPlayer(id, { direct = false, clockAhead = 0, relayDelay, unreachable = false } = {}) {
+  // unanswered: nobody answers when this player asks for the host's clock over the channel, as with a host whose page
+  // is from before that.
+  async function openPlayer(id, { direct = false, clockAhead = 0, relayDelay, unreachable = false, unanswered = false } = {}) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const page = await context.newPage();
     page.on("pageerror", error => town.errors.push(error.message));
@@ -250,7 +252,7 @@ export function createTown({ browser, url }) {
       lines.push({ socket, id });
       socket.onMessage(message => {
         const [joinRef, ref, topic, event, payload] = typeof message === "string" ? JSON.parse(message) : readBroadcast(message);
-        if (event === "broadcast" && !(unreachable && payload.payload.type === "ice")) {
+        if (event === "broadcast" && !(unreachable && payload.payload.type === "ice") && !(unanswered && payload.payload.type === "clock-ping")) {
           for (const listener of listeners) if (listener.socket !== socket && listener.topic === topic) listener.socket.send(JSON.stringify([null, null, topic, event, payload]));
         }
         let response = {};

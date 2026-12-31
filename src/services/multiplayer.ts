@@ -50,6 +50,8 @@ export interface MultiplayerService {
   onLiveEvent(listener: (event: { roundId: string }) => void): () => void;
   // The guest's page knows better than before how far the host's clock is off.
   onClock(listener: () => void): void;
+  // Whether the times of the round can be trusted on this page. After a few seconds without an answer they have to be.
+  clocksCompared(): boolean;
   transportStatus(): "connecting" | "connected" | "fallback" | "unavailable";
   turnStatus(): typeof authority.turnStatus;
   localTime(shared: string): number;
@@ -88,6 +90,10 @@ const pastRounds = new Set<string>();
 let ahead = false;
 let bestClockRoundTripMs = Infinity;
 let clockPingTimer: number | undefined;
+// The questions about the host's clock that are on their way over the Realtime channel.
+const clockQuestions = new Set<string>();
+let clockAnswers = 0;
+let clockWaitEndsAt = 0;
 
 // The queue only knows the host of a Quick Game room and nobody in a private one, so the tabs of the others
 // remember the code themselves. Rooms are never cleaned up, and a browser can bring a tab back days later, so
@@ -129,6 +135,25 @@ function hostClockOffsetMs() {
   return room && room.guestId === localUserId && hostClock?.code === room.code ? hostClock.offsetMs : 0;
 }
 
+// The lowest-RTT sample is least distorted by queueing on either peer.
+function takeClock(sentAt: number, hostNow: number, slowestMs = Infinity) {
+  const roundTrip = Date.now() - sentAt;
+  if (!room || roundTrip < 0 || roundTrip > slowestMs || roundTrip >= bestClockRoundTripMs) return;
+  bestClockRoundTripMs = roundTrip;
+  const known = hostClockOffsetMs();
+  keepHostClock({ code: room.code, offsetMs: Math.round(hostNow - (sentAt + roundTrip / 2)) });
+  if (hostClockOffsetMs() !== known) clockListener?.();
+}
+// The direct connection may take long or never come, and a round can be dealt before it. So the guest asks for the
+// host's clock over the Realtime channel as well, until five answers have come.
+function askClock(own: RealtimeChannel, attempt = 0) {
+  if (channel !== own || room?.guestId !== localUserId || clockAnswers >= 5) return;
+  const pingId = crypto.randomUUID();
+  clockQuestions.add(pingId);
+  void sendSignal({ type: "clock-ping", pingId, sentAt: Date.now() });
+  window.setTimeout(() => askClock(own, attempt + 1), attempt < 5 ? 250 : attempt < 15 ? 1_000 : 5_000);
+}
+
 function closePeer() {
   dataChannel?.close(); dataChannel = null;
   peer?.close(); peer = null;
@@ -161,15 +186,7 @@ function attachDataChannel(next: RTCDataChannel) {
       const sentAt = message.sentAt;
       const hostNow = message.hostNow;
       if (message.type === "clock-pong" && room && localUserId === room.guestId && message.pingId && typeof sentAt === "number" && Number.isFinite(sentAt) && typeof hostNow === "number" && Number.isFinite(hostNow)) {
-        const receivedAt = Date.now();
-        const roundTrip = receivedAt - sentAt;
-        // The lowest-RTT sample is least distorted by queueing on either peer.
-        if (roundTrip >= 0 && roundTrip < bestClockRoundTripMs) {
-          bestClockRoundTripMs = roundTrip;
-          const known = hostClockOffsetMs();
-          keepHostClock({ code: room.code, offsetMs: Math.round(hostNow - (sentAt + roundTrip / 2)) });
-          if (hostClockOffsetMs() !== known) clockListener?.();
-        }
+        takeClock(sentAt, hostNow);
         return;
       }
       if (message.type !== "action" || !message.event || !room || message.event.roundId !== room.roundState.round?.id) return;
@@ -195,7 +212,7 @@ function sendClockPing(attempt: number) {
   if (attempt < 4) clockPingTimer = window.setTimeout(() => sendClockPing(attempt + 1), 100);
 }
 
-type Signal = { type?: string; link?: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit };
+type Signal = { type?: string; pingId?: string; sentAt?: number; hostNow?: number; link?: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit };
 
 async function sendSignal(payload: Record<string, unknown>) {
   if (channel) await channel.send({ type: "broadcast", event: "webrtc", payload });
@@ -235,6 +252,17 @@ async function ensurePeer(initiator: boolean, attempt: string = crypto.randomUUI
 }
 
 async function handleSignal(payload: Signal) {
+  if (payload.type === "clock-ping") {
+    if (room && room.hostId === localUserId) void sendSignal({ type: "clock-pong", pingId: payload.pingId, sentAt: payload.sentAt, hostNow: Date.now() });
+    return;
+  }
+  if (payload.type === "clock-pong") {
+    if (room?.guestId !== localUserId || !clockQuestions.delete(payload.pingId ?? "") || !Number.isFinite(payload.sentAt) || !Number.isFinite(payload.hostNow)) return;
+    clockAnswers++;
+    // Half of the way there and back is how far off this can be, so a slow answer is worse than none.
+    takeClock(payload.sentAt!, payload.hostNow!, 2_000);
+    return;
+  }
   if (!room || !payload.type || typeof RTCPeerConnection === "undefined") return;
   // Asking the server for the id here would let a candidate overtake its offer.
   const initiator = room.hostId === (localUserId ?? await userId());
@@ -493,6 +521,7 @@ export const multiplayer: MultiplayerService = {
     if (!room || !client) return () => undefined;
     channel?.unsubscribe();
     refusals = 0;
+    clockWaitEndsAt = performance.now() + 5_000;
     const code = room.code;
     updates.push(room);
     pastRounds.clear();
@@ -548,6 +577,8 @@ export const multiplayer: MultiplayerService = {
         if (room?.guestId && room.hostId === id) window.setTimeout(() => { void ensurePeer(true); }, 300);
         // The host offers a direct connection as soon as the room is full, which is before the guest can hear it.
         if (room?.guestId === id && transport !== "connected") void sendSignal({ type: "hello" });
+        // What the direct connection has measured in this room is more exact.
+        if (room?.guestId === id && hostClock?.code !== code) { clockAnswers = 0; clockQuestions.clear(); askClock(own); }
       });
     });
     return () => { channel?.unsubscribe(); channel = null; closePeer(); };
@@ -732,6 +763,7 @@ export const multiplayer: MultiplayerService = {
   sendLiveAction(event) { if (transport !== "connected" || !dataChannel) return false; try { dataChannel.send(JSON.stringify({ type: "action", event })); return true; } catch { transport = "fallback"; return false; } },
   onLiveEvent(listener) { liveListener = listener; return () => { if (liveListener === listener) liveListener = undefined; }; },
   onClock(listener) { clockListener = listener; },
+  clocksCompared: () => !room || room.guestId !== localUserId || hostClock?.code === room.code || performance.now() > clockWaitEndsAt,
   transportStatus: () => transport,
   turnStatus: () => authority.turnStatus,
   // The times of a round are on the host's clock. The guest converts them when reading and writing.

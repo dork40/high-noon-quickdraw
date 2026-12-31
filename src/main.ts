@@ -424,8 +424,23 @@ function resultPanel() {
 // before it is released. The countdowns wait for the release.
 let pointerHeld = false;
 document.addEventListener("pointerdown", () => { pointerHeld = true; }, true);
-for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, () => { pointerHeld = false; }, true);
-window.addEventListener("blur", () => { pointerHeld = false; });
+// With the menu of the right button open, the release never comes.
+for (const type of ["pointerup", "pointercancel", "contextmenu"]) document.addEventListener(type, letGo, true);
+window.addEventListener("blur", letGo);
+// So does what comes from the rival, unless the button belongs to a room, a rival, a round or a page that is gone.
+let roomWaits = false;
+let drawnPlace = "";
+const place = () => [page, multiplayerRoom?.code, multiplayerRoom?.guestId, multiplayerRoom?.status, multiplayerRoom?.roundState.round?.id].join();
+function renderRoom() {
+  // A line that is being drawn has its own rule in render.
+  if (pointerHeld && !traceDrawing && multiplayerRoom && place() === drawnPlace) roomWaits = true;
+  else render();
+}
+function letGo() {
+  pointerHeld = false;
+  // The click comes right after the release and still needs its button.
+  if (roomWaits) window.setTimeout(() => { if (roomWaits && !pointerHeld) render(); }, 50);
+}
 // Most ticks change nothing that the page shows, and a new button under the mouse starts its hover movement again.
 let drawnView = "";
 function renderCountdown() { if (!pointerHeld && gameView() !== drawnView) renderKeepingFocus(); }
@@ -478,8 +493,20 @@ function leaveEndedGame() {
   inLiveGame = live;
 }
 
+// A new canvas begins with an empty line. While a player draws, the page only changes when his trail is gone from it
+// or closed. Whatever else is new, such as the score of his rival, waits until he lets go.
+const trailCanvas = (view: string) => view.match(/<canvas [^>]*>/)?.[0];
+let trailWaits = false;
+
 function render() {
   leaveEndedGame();
+  if (traceDrawing && page === "game") {
+    const trail = trailCanvas(gameView());
+    if (trail && trail === trailCanvas(drawnView)) { trailWaits = true; return; }
+  }
+  trailWaits = false;
+  roomWaits = false;
+  drawnPlace = place();
   const restoreRoomForm = keepRoomForm();
   const typedWord = root.querySelector<HTMLInputElement>("#word-input")?.value;
   drawnView = page === "home" ? homeView() : page === "mode-select" ? modeSelectView() : page === "game" ? gameView() : page === "multiplayer" ? multiplayerView() : page === "profile" ? profileView() : howToView();
@@ -589,6 +616,7 @@ function setupTrailCanvas(canvas: HTMLCanvasElement) {
     if (!isValidTrailScore(result)) { multiplayerNotice = "Trace must reach the end with at least 55% accuracy. Try again."; tracePoints = []; drawTrailCanvas(context, canvas.clientWidth, canvas.clientHeight, trail, tracePoints); if (page === "game") render(); return; }
     if (multiplayerRoom?.status === "playing") void submitTrailScore(result);
     else finishTrail(result);
+    if (trailWaits) render();
   };
   canvas.onpointerup = complete;
   canvas.onpointercancel = complete;
@@ -656,7 +684,7 @@ function listenToRoom() {
     if (!nextRoom) { multiplayerNotice = "The host left the room."; resumeQuickMatch(closedCode); }
     else if (nextRoom.guestId && multiplayerNotice === rivalLeftNotice) multiplayerNotice = "";
     if (nextRoom) followRoom(nextRoom);
-    if (page === "multiplayer" || page === "game") render();
+    if (page === "multiplayer" || page === "game") renderRoom();
   }, message => { if (session !== multiplayerSession) return; multiplayerNotice = channelNotice = message; if (page === "multiplayer") render(); }, () => {
     if (session !== multiplayerSession || !channelNotice || multiplayerNotice !== channelNotice) return;
     multiplayerNotice = channelNotice = "";
@@ -903,7 +931,8 @@ function syncMultiplayerRound(shared: MultiplayerRound) {
     const refresh = () => {
       const current = multiplayerRoom?.roundState.round;
       if (!current || current.id !== shared.id || current.winner) return;
-      if (Date.now() >= decisionEndsAt) {
+      // Nothing is sent for the player while his clock may be the one that is wrong.
+      if (Date.now() >= decisionEndsAt && multiplayer.clocksCompared()) {
         const mine = multiplayerRoom?.hostId === multiplayerUserId ? current.hostAction : current.guestAction;
         if (!mine) void sendRpsChoice("rock");
         return;
@@ -921,7 +950,7 @@ function syncMultiplayerRound(shared: MultiplayerRound) {
     }
     const refresh = () => {
       if (page === "game" && !shared.winner) renderCountdown();
-      if (Date.now() >= multiplayer.localTime(shared.endAt!)) { void submitBottleScore(); return; }
+      if (Date.now() >= multiplayer.localTime(shared.endAt!) && multiplayer.clocksCompared()) { void submitBottleScore(); return; }
       drawTimer = window.setTimeout(refresh, 250);
     };
     drawTimer = window.setTimeout(refresh, Math.max(0, multiplayer.localTime(shared.startAt) - Date.now()));
