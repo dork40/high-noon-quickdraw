@@ -731,7 +731,11 @@ function enterPrivateRoom(enter: () => Promise<void>) {
       multiplayerNotice = quickMatchStatus === "matched" ? "Quick Game found a rival first. Leave this room to open or join a private one." : `You still have your seat in room ${multiplayerRoom.code}. Leave it to open or join another one.`;
       return;
     }
-    try { await enter(); } catch (error) {
+    try {
+      await enter();
+      // The button that was pressed with the keyboard is gone now. READY UP is next.
+      if (focusWaits) focusWaits = { selector: "#ready-room", place: 0 };
+    } catch (error) {
       if (searching && !multiplayerRoom) await searchQuickMatch(startedAt);
       if (!multiplayerRoom) throw error;
     }
