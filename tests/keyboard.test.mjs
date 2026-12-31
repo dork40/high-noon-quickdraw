@@ -54,7 +54,9 @@ for (const key of ["Enter", "Space"]) test(`a sign is chosen with Tab and ${key}
 test("bottles are shot one after another with the keyboard, also when the bottles change", async () => {
   await play("bottle-shot");
   await tabTo("[data-bottle-id]");
-  await page.waitForTimeout(1700);
+  // Shoot right after a change: the bottles of the last wave stay on the page for up to 250 ms, but no longer count.
+  const first = await page.getAttribute("[data-bottle-id]", "data-bottle-id");
+  await page.waitForFunction(id => Number(document.querySelector("[data-bottle-id]")?.dataset.bottleId) >= Number(id) + 6, first);
   for (const key of ["Enter", "Space"]) {
     const before = await score();
     await page.keyboard.press(key);
