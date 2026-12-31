@@ -423,43 +423,60 @@ function resultPanel() {
 // A redraw replaces the button under the pointer, and the browser drops a click whose button is gone
 // before it is released. The countdowns wait for the release.
 let pointerHeld = false;
-document.addEventListener("pointerdown", () => { pointerHeld = true; }, true);
+document.addEventListener("pointerdown", () => { pointerHeld = true; focusWaits = undefined; }, true);
 // With the menu of the right button open, the release never comes.
 for (const type of ["pointerup", "pointercancel", "contextmenu"]) document.addEventListener(type, letGo, true);
-window.addEventListener("blur", letGo);
+window.addEventListener("blur", () => { keyHeld = false; letGo(); });
+// The space bar presses a focused button on release too.
+let keyHeld = false;
+document.addEventListener("keyup", event => { if (event.code === "Space" && keyHeld) { keyHeld = false; drawWaiting(); } }, true);
 // So does what comes from the rival or is said about the channel, unless the button belongs to a room, a rival, a round or a page that is gone.
 let roomWaits = false;
 let drawnPlace = "";
 const place = () => [page, multiplayerRoom?.code, multiplayerRoom?.guestId, multiplayerRoom?.status, multiplayerRoom?.roundState.round?.id].join();
 function renderRoom() {
   // A line that is being drawn has its own rule in render.
-  if (pointerHeld && !traceDrawing && multiplayerRoom && place() === drawnPlace) roomWaits = true;
-  else render();
+  if ((pointerHeld || keyHeld) && !traceDrawing && place() === drawnPlace) roomWaits = true;
+  else renderKeepingFocus();
 }
 function letGo() {
   pointerHeld = false;
+  drawWaiting();
+}
+function drawWaiting() {
   // The click comes right after the release and still needs its button.
-  if (roomWaits) window.setTimeout(() => { if (roomWaits && !pointerHeld) render(); }, 50);
+  if (roomWaits) window.setTimeout(() => { if (roomWaits && !pointerHeld && !keyHeld) renderKeepingFocus(); }, 50);
 }
 // Most ticks change nothing that the page shows, and a new button under the mouse starts its hover movement again.
 let drawnView = "";
 function renderCountdown() { if (!pointerHeld && gameView() !== drawnView) renderKeepingFocus(); }
 
 // A redraw also drops the keyboard focus, so put it back on the same button. A bottle that is gone
-// hands it to the next one, and an empty range keeps it until new bottles are up.
+// hands it to the next one, and an empty range keeps it until new bottles are up. The buttons of the lobby
+// are off while the page waits for an answer; the focus comes back with them, unless the player has moved on.
+let focusWaits: { selector: string; place: number } | undefined;
 function renderKeepingFocus() {
-  const focused = root.querySelector<HTMLElement>("button:focus-visible, .bottle-range:focus-visible");
-  if (!focused) { render(); return; }
-  const { bottleId, rpsChoice, page: target } = focused.dataset;
+  const focused = root.querySelector<HTMLElement>("button:focus-visible, select:focus-visible, .bottle-range:focus-visible");
+  if (!focused) {
+    const waiting = document.activeElement === document.body ? focusWaits : undefined;
+    render();
+    if (waiting) focusButton(waiting.selector, waiting.place);
+    return;
+  }
+  const { bottleId, rpsChoice, page: target, queue } = focused.dataset;
   const inRange = focused.closest(".bottle-range") !== null;
-  const selector = focused.id ? `#${focused.id}` : rpsChoice ? `[data-rps-choice="${rpsChoice}"]` : target ? `[data-page="${target}"]` : "[data-bottle-id]";
+  const selector = focused.id ? `#${focused.id}` : rpsChoice ? `[data-rps-choice="${rpsChoice}"]` : target ? `[data-page="${target}"]` : queue ? `[data-queue="${queue}"]` : "[data-bottle-id]";
   const place = Math.max(0, [...root.querySelectorAll(selector)].indexOf(focused));
   render();
-  const buttons = [...root.querySelectorAll<HTMLElement>(selector)];
-  const next = inRange
-    ? buttons.find(button => button.dataset.bottleId === bottleId) ?? buttons[place] ?? buttons[buttons.length - 1] ?? root.querySelector<HTMLElement>(".bottle-range")
-    : buttons[place];
+  if (!inRange) { focusButton(selector, place); return; }
+  const bottles = [...root.querySelectorAll<HTMLElement>(selector)];
+  const next = bottles.find(bottle => bottle.dataset.bottleId === bottleId) ?? bottles[place] ?? bottles[bottles.length - 1] ?? root.querySelector<HTMLElement>(".bottle-range");
   next?.focus({ preventScroll: true });
+}
+function focusButton(selector: string, place: number) {
+  const button = root.querySelectorAll<HTMLElement>(selector)[place];
+  if (button?.matches(":disabled")) focusWaits = { selector, place };
+  else button?.focus({ preventScroll: true });
 }
 
 // The private room form is filled in while searches start, fail and end, so a redraw hands it on.
@@ -506,6 +523,7 @@ function render() {
   }
   trailWaits = false;
   roomWaits = false;
+  focusWaits = undefined;
   drawnPlace = place();
   const restoreRoomForm = keepRoomForm();
   const typedWord = root.querySelector<HTMLInputElement>("#word-input")?.value;
@@ -565,6 +583,7 @@ function render() {
   root.querySelector("#series-rematch")?.addEventListener("click", () => multiplayerRoom?.status === "playing" ? void rematchMultiplayerSeries() : rematchSeries());
   root.querySelector("#series-return")?.addEventListener("click", () => multiplayerRoom?.status === "playing" ? void leaveRoom() : nav("mode-select"));
   root.querySelector("#result-return")?.addEventListener("click", () => multiplayerRoom?.status === "playing" ? void leaveRoom() : nav("mode-select"));
+  root.querySelector<HTMLSelectElement>("#quick-match-mode")?.addEventListener("change", event => { quickMatchMode = (event.target as HTMLSelectElement).value as MultiplayerGameMode; });
   root.querySelector("#quick-game")?.addEventListener("click", () => void startQuickMatch());
   root.querySelector("#cancel-search")?.addEventListener("click", () => void cancelQuickMatch());
   root.querySelectorAll<HTMLButtonElement>("[data-queue]").forEach(button => button.addEventListener("click", () => { queueKind = button.dataset.queue as "casual" | "ranked"; render(); }));
@@ -692,9 +711,9 @@ function listenToRoom() {
   });
 }
 async function roomAction(action: () => Promise<void>) {
-  multiplayerBusy = true; multiplayerNotice = ""; render();
+  multiplayerBusy = true; multiplayerNotice = ""; renderKeepingFocus();
   try { await action(); } catch (error) { multiplayerNotice = error instanceof Error ? error.message : "Unable to update the room."; }
-  finally { multiplayerBusy = false; if (page === "multiplayer" || page === "game") render(); }
+  finally { multiplayerBusy = false; if (page === "multiplayer" || page === "game") renderKeepingFocus(); }
 }
 // Nobody can wait in the Quick Game queue and sit in a private room, so the search ends first.
 function enterPrivateRoom(enter: () => Promise<void>) {
@@ -781,13 +800,18 @@ function resumeQuickMatch(code: string) {
   closedMatch = code;
   quickMatchStatus = "searching";
   quickMatchNotice = "";
-  restoring = searchQuickMatch().then(() => { if (page === "multiplayer") render(); });
+  restoring = searchQuickMatch().then(() => { if (page === "multiplayer") renderRoom(); });
 }
 function followQuickMatch() {
   window.clearInterval(quickMatchTimer);
   quickMatchTimer = window.setInterval(() => { if (page === "multiplayer" && quickMatchStatus === "searching") updateSearchTime(); }, 1_000);
   stopQuickMatchSubscription?.();
-  stopQuickMatchSubscription = multiplayer.subscribeToQuickMatch(nextRoom => { acceptQuickMatch(nextRoom); if (page === "multiplayer") render(); }, message => { quickMatchStatus = "error"; quickMatchNotice = message; if (page === "multiplayer") render(); });
+  stopQuickMatchSubscription = multiplayer.subscribeToQuickMatch(nextRoom => { acceptQuickMatch(nextRoom); if (page === "multiplayer") renderRoom(); }, message => {
+    // The queue is asked again every few seconds, and the same answer would only close a list of modes that is open.
+    if (quickMatchStatus === "error" && quickMatchNotice === message) return;
+    quickMatchStatus = "error"; quickMatchNotice = message;
+    if (page === "multiplayer") renderRoom();
+  });
 }
 // A search that comes back to this page or goes on by itself. Whatever ends it waits until it is under way.
 let restoring = Promise.resolve();
@@ -810,11 +834,11 @@ async function readQuickMatch() {
     quickMatchStartedAt ??= Date.now();
     quickMatchNotice = "Search restored. Looking for a gunslinger in your selected mode...";
     if (!stopQuickMatchSubscription) followQuickMatch();
-    if (page === "multiplayer") render();
+    if (page === "multiplayer") renderRoom();
   } catch (error) {
     quickMatchStatus = "error";
     quickMatchNotice = error instanceof Error ? error.message : "Unable to restore Quick Game search.";
-    if (page === "multiplayer") render();
+    if (page === "multiplayer") renderRoom();
   }
 }
 // The page was loaded again, perhaps in the middle of a round.
@@ -1292,6 +1316,11 @@ function finish(result: DuelResult) {
 }
 
 document.addEventListener("keydown", event => {
+  if (page === "multiplayer" && event.target instanceof HTMLButtonElement) {
+    if (event.code === "Space" && !event.repeat) keyHeld = true;
+    // The focus stays on READY UP now, and a held Enter would press it again and again.
+    if (event.key === "Enter" && event.repeat) event.preventDefault();
+  }
   if (event.code !== "Space" || event.repeat || page !== "game" || document.activeElement?.tagName === "INPUT") return;
   event.preventDefault();
   // Space chooses a focused sign or bottle now, not on release: a redraw may come in between.
