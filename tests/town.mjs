@@ -44,9 +44,9 @@ function readBroadcast(message) {
 
 // One room and one queue, shared by the players opened here.
 export function createTown({ browser, url }) {
-  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, holdJoin, holdRead, holdSearch, holdCancel, holdAnswer, holdUpdates, cutLine, holdListening, openPlayer, room: () => room };
+  const town = { errors: [], queue: new Map(), queueFails: false, readTogether: false, writeTogether: false, holdWrite, holdJoin, holdRead, holdSearch, holdCancel, holdAnswer, holdUpdates, cutLine, holdListening, mute, openPlayer, room: () => room };
   let room, listeners = [], readers = [], writers = [], heldAnswer, heldUpdates, heldListening, lines = [], matchCount = 0;
-  const held = new Map(), cut = new Set();
+  const held = new Map(), cut = new Set(), muted = new Set();
 
   // Whether the request is about the room there is, and not about one that is gone or has another guest.
   function isAsked(query) {
@@ -148,6 +148,12 @@ export function createTown({ browser, url }) {
     listeners = listeners.filter(listener => listener.id !== id);
     for (const { socket } of own) void socket.close({ code: 3000, reason: "interrupted" });
     return () => { cut.delete(id); };
+  }
+
+  // The rival hears nothing from this player over the channel, until the returned function is called.
+  function mute(id) {
+    muted.add(id);
+    return () => { muted.delete(id); };
   }
 
   // Supabase answers a join before it follows the table. This keeps the player's next channel in between
@@ -252,7 +258,7 @@ export function createTown({ browser, url }) {
       lines.push({ socket, id });
       socket.onMessage(message => {
         const [joinRef, ref, topic, event, payload] = typeof message === "string" ? JSON.parse(message) : readBroadcast(message);
-        if (event === "broadcast" && !(unreachable && payload.payload.type === "ice") && !(unanswered && payload.payload.type === "clock-ping")) {
+        if (event === "broadcast" && !muted.has(id) && !(unreachable && payload.payload.type === "ice") && !(unanswered && payload.payload.type === "clock-ping")) {
           for (const listener of listeners) if (listener.socket !== socket && listener.topic === topic) listener.socket.send(JSON.stringify([null, null, topic, event, payload]));
         }
         let response = {};

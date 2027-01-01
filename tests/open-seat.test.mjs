@@ -128,6 +128,34 @@ test("the silence says nothing while the host's own line is interrupted", async 
   assert.deepEqual(town.errors, []);
 });
 
+test("a guest who is back when the host opens the seat keeps it", async () => {
+  await sitDown();
+  const unmute = town.mute(ids.guest);
+  await offered(host);
+  await host.waitForTimeout(500);
+  unmute();
+  await host.click(openSeat);
+  await host.waitForSelector("#open-seat", { state: "detached", timeout: 4000 });
+  await host.waitForSelector("#ready-room:enabled");
+  assert.equal(await message(host), "Your rival is back and keeps his seat.");
+  assert.equal(town.room().guest_id, ids.guest);
+  await begin(guest);
+  assert.deepEqual(town.errors, []);
+});
+
+test("the host cannot open the seat while his own line is interrupted", async () => {
+  await sitDown();
+  town.mute(ids.guest);
+  await offered(host);
+  town.cutLine(ids.host);
+  await host.waitForFunction(() => /Realtime connection failed/.test(document.querySelector(".lobby-message").textContent));
+  await host.click(openSeat);
+  await host.waitForSelector("#leave-room:enabled");
+  assert.equal(await message(host), "Your own line is interrupted. Try again in a moment.");
+  assert.equal(town.room().guest_id, ids.guest);
+  assert.deepEqual(town.errors, []);
+});
+
 test("somebody who has taken the seat in the same moment keeps it", async () => {
   await sitDown();
   await guest.context().close();

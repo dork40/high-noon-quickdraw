@@ -31,7 +31,7 @@ export interface MultiplayerService {
   setReady(ready: boolean): Promise<Room>;
   setDisplayName(name: string): Promise<Room>;
   leaveRoom(): Promise<void>;
-  // For the host: gives the seat of a guest who is gone to whoever types the code next.
+  // For the host: gives the seat of a guest who is gone to whoever types the code next. A guest who answers keeps it.
   openSeat(): Promise<Room>;
   // For the host: whether the guest's page has not answered for a while.
   guestIsSilent(): boolean;
@@ -168,6 +168,7 @@ let guestSilent = false;
 let guestTimer: number | undefined;
 let silenceListener: (() => void) | undefined;
 let leaving = false;
+let guestAnswered: (() => void) | undefined;
 function askGuest(own: RealtimeChannel) {
   window.clearTimeout(guestTimer);
   if (channel !== own) return;
@@ -184,9 +185,19 @@ function askGuest(own: RealtimeChannel) {
 }
 function heardGuest() {
   unanswered = 0;
+  guestAnswered?.();
   if (!guestSilent) return;
   guestSilent = false;
   silenceListener?.();
+}
+// A silent guest is only asked now and then, so he may be back already. He is asked once more before he loses his seat.
+function isGuestBack() {
+  return new Promise<boolean>(resolve => {
+    const settle = (back: boolean) => { window.clearTimeout(limit); guestAnswered = undefined; resolve(back); };
+    const limit = window.setTimeout(() => settle(false), 2_000);
+    guestAnswered = () => settle(true);
+    void sendSignal({ type: "guest-ping" });
+  });
 }
 function stopAskingGuest() {
   window.clearTimeout(guestTimer);
@@ -573,6 +584,8 @@ export const multiplayer: MultiplayerService = {
     const id = await userId();
     const guest = room?.guestId;
     if (!room || room.hostId !== id || !guest) throw new MultiplayerError("There is no seat to open in this room.");
+    if (channel?.state !== "joined") throw new MultiplayerError("Your own line is interrupted. Try again in a moment.");
+    if (await isGuestBack() && room) return room;
     return changeRoom(current => current.guestId === guest ? { guest_id: null, status: "lobby", round_state: { ...current.roundState, guestReady: false } } : null, guest);
   },
   guestIsSilent: () => guestSilent && Boolean(askedGuest) && room?.guestId === askedGuest,

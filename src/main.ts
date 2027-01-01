@@ -774,7 +774,7 @@ function toggleReady() { return roomAction(async () => {
 function openSeat() {
   return roomAction(async () => {
     multiplayerRoom = await multiplayer.openSeat();
-    if (!multiplayerRoom.guestId) multiplayerNotice = "The seat is open again. Share the code to fill it.";
+    multiplayerNotice = multiplayerRoom.guestId ? "Your rival is back and keeps his seat." : "The seat is open again. Share the code to fill it.";
     // The button is gone now.
     if (focusWaits) focusWaits = { selector: "#ready-room", place: 0 };
   });
