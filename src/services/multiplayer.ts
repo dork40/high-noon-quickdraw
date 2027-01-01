@@ -31,8 +31,13 @@ export interface MultiplayerService {
   setReady(ready: boolean): Promise<Room>;
   setDisplayName(name: string): Promise<Room>;
   leaveRoom(): Promise<void>;
-  // onRestored: the channel is back after an error.
-  subscribeToRoom(onRoom: (room: Room | null) => void, onError: (message: string) => void, onRestored: () => void): () => void;
+  // For the host: gives the seat of a guest who is gone to whoever types the code next.
+  openSeat(): Promise<Room>;
+  // For the host: whether the guest's page has not answered for a while.
+  guestIsSilent(): boolean;
+  onGuestSilence(listener: () => void): void;
+  // onRestored: the channel is back after an error. onSeatLost: the host has opened the seat of this guest.
+  subscribeToRoom(onRoom: (room: Room | null) => void, onError: (message: string) => void, onRestored: () => void, onSeatLost: () => void): () => void;
   // Quick Game only finds rooms. The page may have one already when an answer comes, so it decides.
   // matched: Quick Game found the room, so it is not a private one.
   enterRoom(room: Room, matched: boolean): void;
@@ -154,6 +159,40 @@ function askClock(own: RealtimeChannel, attempt = 0) {
   window.setTimeout(() => askClock(own, attempt + 1), attempt < 5 ? 250 : attempt < 15 ? 1_000 : 5_000);
 }
 
+// A guest who closes his tab says nothing, and his seat stays taken. So the host's page asks him now and then, and
+// after three questions without an answer he counts as silent.
+const askGuestMs = 5_000;
+let askedGuest = "";
+let unanswered = 0;
+let guestSilent = false;
+let guestTimer: number | undefined;
+let silenceListener: (() => void) | undefined;
+let leaving = false;
+function askGuest(own: RealtimeChannel) {
+  window.clearTimeout(guestTimer);
+  if (channel !== own) return;
+  const guest = room?.hostId === localUserId ? room.guestId ?? "" : "";
+  if (guest !== askedGuest) { askedGuest = guest; unanswered = 0; guestSilent = false; }
+  // While the own line is interrupted the silence says nothing about the guest.
+  if (own.state !== "joined") unanswered = 0;
+  else if (guest) {
+    if (unanswered >= 3 && !guestSilent) { guestSilent = true; silenceListener?.(); }
+    unanswered++;
+    void sendSignal({ type: "guest-ping" });
+  }
+  guestTimer = window.setTimeout(() => askGuest(own), guestSilent ? 6 * askGuestMs : askGuestMs);
+}
+function heardGuest() {
+  unanswered = 0;
+  if (!guestSilent) return;
+  guestSilent = false;
+  silenceListener?.();
+}
+function stopAskingGuest() {
+  window.clearTimeout(guestTimer);
+  askedGuest = ""; unanswered = 0; guestSilent = false;
+}
+
 function closePeer() {
   dataChannel?.close(); dataChannel = null;
   peer?.close(); peer = null;
@@ -212,7 +251,7 @@ function sendClockPing(attempt: number) {
   if (attempt < 4) clockPingTimer = window.setTimeout(() => sendClockPing(attempt + 1), 100);
 }
 
-type Signal = { type?: string; pingId?: string; sentAt?: number; hostNow?: number; link?: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit };
+type Signal = { type?: string; pingId?: string; sentAt?: number; hostNow?: number; from?: string; link?: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit };
 
 async function sendSignal(payload: Record<string, unknown>) {
   if (channel) await channel.send({ type: "broadcast", event: "webrtc", payload });
@@ -263,6 +302,16 @@ async function handleSignal(payload: Signal) {
     takeClock(payload.sentAt!, payload.hostNow!, 2_000);
     return;
   }
+  if (payload.type === "guest-ping") {
+    if (room && room.guestId === localUserId) void sendSignal({ type: "guest-pong", from: localUserId });
+    return;
+  }
+  if (payload.type === "guest-pong") {
+    if (room && room.hostId === localUserId && payload.from === room.guestId) heardGuest();
+    return;
+  }
+  // Only a guest who has just come says hello.
+  if (payload.type === "hello" && room?.hostId === localUserId) heardGuest();
   if (!room || !payload.type || typeof RTCPeerConnection === "undefined") return;
   // Asking the server for the id here would let a candidate overtake its offer.
   const initiator = room.hostId === (localUserId ?? await userId());
@@ -387,7 +436,8 @@ function roomCode() {
 
 // READY UP, the names and the round are part of the state that every write replaces. So a change only counts
 // while the state is as it was read; otherwise it is read again, with what the rival has written.
-async function changeRoom(change: (room: Room) => Partial<RoomRow> | null) {
+// seat: the change is about this guest, so it does not count either when somebody else has his seat by then.
+async function changeRoom(change: (room: Room) => Partial<RoomRow> | null, seat?: string) {
   if (!room) throw new MultiplayerError("Create or join a room first.");
   const { code } = room;
   const supabase = await requireClient();
@@ -398,8 +448,8 @@ async function changeRoom(change: (room: Room) => Partial<RoomRow> | null) {
     if (!data) throw new RoomClosedError();
     const values = change(mapRoom(data));
     if (!values) return takeAnswer(data, asked);
-    const { data: written, error: writeError } = await supabase.from("duel_rooms").update(values).eq("code", code)
-      .eq("round_state", JSON.stringify(data.round_state)).select().returns<RoomRow[]>();
+    const write = supabase.from("duel_rooms").update(values).eq("code", code).eq("round_state", JSON.stringify(data.round_state));
+    const { data: written, error: writeError } = await (seat ? write.eq("guest_id", seat) : write).select().returns<RoomRow[]>();
     if (writeError) throw explain(writeError);
     if (written[0]) return takeAnswer(written[0], asked);
   }
@@ -444,19 +494,19 @@ export const multiplayer: MultiplayerService = {
   },
 
   async joinRoom(rawCode) {
-    const guestId = await userId();
+    const id = await userId();
     const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (code.length !== 6) throw new MultiplayerError("Enter the six-character room code.");
     const supabase = await requireClient();
     for (let attempt = 0; attempt < 5; attempt++) {
       const { data, error } = await supabase.from("duel_rooms").select().eq("code", code).maybeSingle<RoomRow>();
       if (error) throw explain(error);
-      // He may have loaded the page again and still have the seat.
-      if (data?.guest_id === guestId) { keepSeat({ code, matched: false }); return room = mapRoom(data); }
-      if (!data || data.guest_id || data.host_id === guestId) throw new MultiplayerError("Room not found, already full, or you are its host.");
+      // His tab may have forgotten the room although he still has a seat in it, as the guest or as the host.
+      if (data && (data.guest_id === id || data.host_id === id)) { keepSeat({ code, matched: false }); return room = mapRoom(data); }
+      if (!data || data.guest_id) throw new MultiplayerError("Room not found or already full.");
       // The round of a guest who has left is still in the room. Its score is not for this one.
       const state = data.round_state;
-      const values = state?.round ? { guest_id: guestId, round_state: { ...state, round: { ...state.round, over: true } } } : { guest_id: guestId };
+      const values = state?.round ? { guest_id: id, round_state: { ...state, round: { ...state.round, over: true } } } : { guest_id: id };
       const { data: written, error: writeError } = await supabase.from("duel_rooms").update(values).eq("code", code).is("guest_id", null)
         .eq("round_state", JSON.stringify(state)).select().returns<RoomRow[]>();
       if (writeError) throw explain(writeError);
@@ -487,6 +537,7 @@ export const multiplayer: MultiplayerService = {
 
   async leaveRoom() {
     const departingRoom = room;
+    leaving = true;
     keepSeat(null);
     try {
       const id = await userId();
@@ -512,12 +563,22 @@ export const multiplayer: MultiplayerService = {
       }
     } finally {
       // Local state must not retain a departed room when the remote cleanup fails.
+      leaving = false;
       room = null;
       closePeer();
     }
   },
 
-  subscribeToRoom(onRoom, onError, onRestored) {
+  async openSeat() {
+    const id = await userId();
+    const guest = room?.guestId;
+    if (!room || room.hostId !== id || !guest) throw new MultiplayerError("There is no seat to open in this room.");
+    return changeRoom(current => current.guestId === guest ? { guest_id: null, status: "lobby", round_state: { ...current.roundState, guestReady: false } } : null, guest);
+  },
+  guestIsSilent: () => guestSilent && Boolean(askedGuest) && room?.guestId === askedGuest,
+  onGuestSilence(listener) { silenceListener = listener; },
+
+  subscribeToRoom(onRoom, onError, onRestored, onSeatLost) {
     if (!room || !client) return () => undefined;
     channel?.unsubscribe();
     refusals = 0;
@@ -527,7 +588,20 @@ export const multiplayer: MultiplayerService = {
     pastRounds.clear();
     ahead = false;
     let interrupted = false;
+    const isSeated = (next: Room) => next.hostId === localUserId || next.guestId === localUserId;
+    // An update can be older than the seat, so the room is read before the guest hears that it is gone.
+    const checkSeat = async () => {
+      const { data, error } = await (await requireClient()).from("duel_rooms").select().eq("code", code).maybeSingle<RoomRow>();
+      if (channel !== own || room?.code !== code || leaving || error) return;
+      if (!data) { room = null; onRoom(null); return; }
+      const next = mapRoom(data);
+      if (isSeated(next)) { if (takeRoom(next)) show(next); return; }
+      keepSeat(null);
+      room = null;
+      onSeatLost();
+    };
     const show = (next: Room) => {
+      if (!isSeated(next) && !leaving) { void checkSeat(); return; }
       onRoom(next);
       void userId().then(id => { if (room?.guestId && room.hostId === id) void ensurePeer(true); });
     };
@@ -574,6 +648,7 @@ export const multiplayer: MultiplayerService = {
       }
       if (status === "SUBSCRIBED") { onRestored(); void catchUp(); }
       if (status === "SUBSCRIBED") void userId().then(id => {
+        askGuest(own);
         if (room?.guestId && room.hostId === id) window.setTimeout(() => { void ensurePeer(true); }, 300);
         // The host offers a direct connection as soon as the room is full, which is before the guest can hear it.
         if (room?.guestId === id && transport !== "connected") void sendSignal({ type: "hello" });
@@ -581,7 +656,7 @@ export const multiplayer: MultiplayerService = {
         if (room?.guestId === id && hostClock?.code !== code) { clockAnswers = 0; clockQuestions.clear(); askClock(own); }
       });
     });
-    return () => { channel?.unsubscribe(); channel = null; closePeer(); };
+    return () => { channel?.unsubscribe(); channel = null; closePeer(); stopAskingGuest(); };
   },
 
   enterRoom(next, matched) {
