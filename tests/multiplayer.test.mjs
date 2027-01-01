@@ -5,8 +5,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, beforeEach, afterEach, test } from "node:test";
-import { chromium } from "playwright-core";
 import { build, preview } from "vite";
+import { launchChrome } from "./chrome.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const supabase = "https://test.supabase.co";
@@ -20,7 +20,7 @@ before(async () => {
   await build({ root, logLevel: "error", build: { outDir, emptyOutDir: true } });
   server = await preview({ root, logLevel: "error", build: { outDir }, preview: { port: 0, host: "127.0.0.1" } });
   url = server.resolvedUrls.local[0];
-  browser = await chromium.launch({ channel: "chrome", args: ["--mute-audio"] });
+  browser = await launchChrome();
 });
 after(async () => {
   await browser?.close();

@@ -5,8 +5,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { chromium } from "playwright-core";
 import { build, preview } from "vite";
+import { launchChrome } from "./chrome.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const supabase = "https://test.supabase.co";
@@ -22,7 +22,7 @@ export async function startGame({ relay = false } = {}) {
   const outDir = await fs.mkdtemp(path.join(os.tmpdir(), "high-noon-"));
   await build({ root, logLevel: "error", build: { outDir, emptyOutDir: true } });
   const server = await preview({ root, logLevel: "error", build: { outDir }, preview: { port: 0, host: "127.0.0.1" } });
-  const browser = await chromium.launch({ channel: "chrome", args: ["--mute-audio", "--disable-features=WebRtcHideLocalIpsWithMdns", "--allow-loopback-in-peer-connection"] });
+  const browser = await launchChrome("--disable-features=WebRtcHideLocalIpsWithMdns", "--allow-loopback-in-peer-connection");
   return {
     browser,
     url: server.resolvedUrls.local[0],
