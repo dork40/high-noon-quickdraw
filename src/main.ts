@@ -22,6 +22,10 @@ updateTitleAndBadges();
 const recordedMultiplayerRounds = new Set<string>();
 let multiplayerRoom: Room | null = null;
 let multiplayerUserId: string | null = null;
+// The game page shows a duel against Ash. The room may have a round of its own meanwhile.
+let againstAsh = false;
+// The room whose round the game page shows, if it shows one.
+const liveRoom = () => multiplayerRoom?.status === "playing" && !againstAsh ? multiplayerRoom : undefined;
 let multiplayerNotice = "";
 let multiplayerBusy = false;
 let stopRoomSubscription: (() => void) | undefined;
@@ -121,15 +125,15 @@ function resetSeriesScore() { seriesPlayerWins = 0; seriesOpponentWins = 0; seri
 function countSeriesRound() { if (mode === seriesScoreMode) seriesRounds = round.number; }
 function nav(next: Page) {
   clearTimers();
-  const keepRoom = next === "multiplayer" || (next === "game" && multiplayerRoom?.status === "playing");
-  if (!keepRoom) {
+  // Only PLAY leads to the game from here. The way into a round of the room is followRoom.
+  againstAsh = next === "game";
+  if (next !== "multiplayer") {
     stopRoomSubscription?.(); stopRoomSubscription = undefined;
     stopQuickMatchSubscription?.(); stopQuickMatchSubscription = undefined;
     // Queue state lives on the server; returning to Multi restores an in-progress search.
   }
   page = next;
-  const solo = multiplayerRoom?.status !== "playing";
-  if (next === "game" && solo) {
+  if (next === "game") {
     if (mode === "showdown-series" || mode === "rock-paper-scissors") {
       if (seriesScoreMode !== mode || seriesPlayerWins === 3 || seriesOpponentWins === 3) {
         resetSeriesScore();
@@ -139,12 +143,12 @@ function nav(next: Page) {
     } else if (numberedMode !== mode) round = { ...round, number: 0 };
     numberedMode = mode;
   }
-  if (next === "game" && mode === "showdown-series" && solo) {
+  if (next === "game" && mode === "showdown-series") {
     seriesPresentation = "intro";
     seriesNextMode = undefined;
     seriesRevealEndsAt = undefined;
   }
-  if (!keepRoom || next !== "game") round = mode === "word-duel"
+  round = mode === "word-duel"
     ? { number: round.number, mode: "word-duel", phase: "menu" }
     : mode === "trail-trace" ? { number: round.number, mode: "trail-trace", phase: "menu", pathSeed: 0 }
     : mode === "bottle-shot" ? { number: round.number, mode: "bottle-shot", phase: "menu", targetSeed: 0 }
@@ -192,7 +196,7 @@ function layout(content: string) {
 const silentRivalMs = 15_000;
 // From then on the rival is silent. The round waits for him and for the host, who settles it, and either may be gone.
 function silentRivalAt() {
-  const shared = multiplayerRoom?.status === "playing" ? multiplayerRoom.roundState.round : undefined;
+  const shared = liveRoom()?.roundState.round;
   const mine = multiplayerRoom?.hostId === multiplayerUserId ? shared?.hostAction : shared?.guestAction;
   if (!shared || !mine || shared.winner) return undefined;
   // Until the time is up he can still shoot or choose.
@@ -220,7 +224,7 @@ function mobileQuickDrawWait() { return mobileViewport.matches; }
 
 function mobileQuickDrawWaiting() {
   if (!mobileViewport.matches) return false;
-  const shared = multiplayerRoom?.status === "playing" ? multiplayerRoom.roundState.round : undefined;
+  const shared = liveRoom()?.roundState.round;
   if (shared) return (shared.gameMode ?? multiplayerRoom!.mode) === "original-quick-draw" && Date.now() < multiplayer.localTime(shared.startAt);
   return (round.mode === "original-quick-draw" || round.mode === "ghost-challenge") && round.phase === "waiting";
 }
@@ -280,7 +284,7 @@ function bottleShotView(seed: number, startAt: number | undefined, endAt: number
 }
 
 function gameView() {
-  if (multiplayerRoom?.status === "playing" && multiplayerRoom.roundState.round) return multiplayerGameView();
+  if (liveRoom()?.roundState.round) return multiplayerGameView();
   if (mode === "showdown-series" && (seriesPlayerWins === 3 || seriesOpponentWins === 3)) return seriesChampionView(seriesPlayerWins === 3);
   if (mode === "showdown-series" && seriesPresentation) return showdownPresentationView();
   if (round.mode === "rock-paper-scissors") return rpsView(round.playerChoice, round.opponentChoice, round.result, `ROCK PAPER SCISSORS · ${aiDifficulty.toUpperCase()}`, [seriesPlayerWins, seriesOpponentWins], round.decisionEndsAt, round.number, seriesPlayerWins === 3 || seriesOpponentWins === 3);
@@ -378,6 +382,8 @@ function updateSearchTime() {
   if (time) time.textContent = searchTime();
 }
 
+// In Quick Game nobody else can find the room, so an open seat would stay empty.
+const canOpenSeat = () => quickMatchStatus !== "matched" && multiplayer.guestIsSilent();
 function multiplayerView() {
   if (!multiplayer.isConfigured()) return layout(`<section class="page-header"><p class="eyebrow">TWO GUNSLINGERS. ONE STREET.</p><h1>Multiplayer</h1><p>Invite a friend to a live lobby, then ready up for the next duel.</p></section><section class="lobby"><div class="lobby-error" role="alert">SUPABASE CONFIGURATION REQUIRED</div><p>Add <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> to your environment, then redeploy. See <code>.env.example</code> and README.md for setup.</p></section>`);
   const room = multiplayerRoom;
@@ -392,7 +398,7 @@ function multiplayerView() {
   const message = multiplayerNotice || (room ? (duel ? duel.winner ? "The round is over. Go back to see how it ended." : "The duel is still on." : room.status === "ready" ? `Both gunslingers are ready. ${transportLabel}.` : room.guestId ? `Both players must ready up. ${transportLabel}.` : "Share this code with your opponent, then wait for them to join.") : "Create a private room or join your friend's code. Anonymous sign-in happens automatically.");
   const quickMessage = quickMatchNotice || (quickMatchStatus === "searching" ? `Searching for a ${quickMatchMode.replaceAll("-", " ")} rival. Your place is held while this screen is open.` : quickMatchStatus === "matched" ? "Match found. Your duel room is ready." : "Choose a mode, then search the public Quick Game queue.");
   const roomControls = room
-    ? `<div class="lobby-controls">${duel ? `<button class="primary" id="back-to-duel" ${disabled}>BACK TO THE DUEL</button>` : ""}${duel && !duel.winner ? "" : `<button class="${duel ? "outline" : "primary"}" id="ready-room" ${disabled}>${ownReady ? "NOT READY" : "READY UP"}</button>`}<button class="outline" id="leave-room" ${disabled}>LEAVE ROOM</button></div><p class="lobby-message" aria-live="polite">${message}</p>`
+    ? `<div class="lobby-controls">${duel ? `<button class="primary" id="back-to-duel" ${disabled}>BACK TO THE DUEL</button>` : ""}${duel && !duel.winner ? "" : `<button class="${duel ? "outline" : "primary"}" id="ready-room" ${disabled}>${ownReady ? "NOT READY" : "READY UP"}</button>`}<button class="outline" id="leave-room" ${disabled}>LEAVE ROOM</button></div>${canOpenSeat() ? `<div class="silent-rival"><p class="waiting-note">NO WORD FROM YOUR RIVAL. WAIT, OR OPEN THE SEAT FOR SOMEBODY ELSE.</p><button class="outline" id="open-seat" ${disabled}>OPEN THE SEAT</button></div>` : ""}<p class="lobby-message" aria-live="polite">${message}</p>`
     : `<div class="queue-tabs" role="tablist"><button data-queue="casual" aria-selected="${queueKind === "casual"}">CASUAL</button><button data-queue="ranked" aria-selected="${queueKind === "ranked"}">RANKED</button></div>${queueKind === "ranked" ? `<section class="ranked-notice"><p class="eyebrow">AUTHORITATIVE PLAY</p><h2>RANKED IS NOT LIVE</h2><p>Ranked requires a deployed authority service, verified player identity, and server-timed action validation. This client has no configured competitive endpoint, so it will not place or simulate ranked matches.</p><small>Authority URL: ${authority.url ? "configured, but ranked client integration is intentionally disabled" : "not configured"}.</small></section>` : `<section class="quick-match" data-searching="${quickMatchStatus === "searching"}"><div><p class="eyebrow">CASUAL QUICK GAME</p><h2>${quickMatchStatus === "searching" ? "FINDING A RIVAL" : "PICK A STREET"}</h2></div><div class="quick-match-controls"><label>DUEL MODE<select id="quick-match-mode" ${disabled || quickMatchStatus === "searching" ? "disabled" : ""}>${modeOptions(quickMatchMode)}</select></label><button class="primary" id="quick-game" ${quickMatchStatus === "searching" ? "disabled" : disabled}>${quickMatchStatus === "searching" ? "SEARCHING" : "QUICK GAME"}</button><button class="outline" id="cancel-search" ${quickMatchStatus === "idle" ? "disabled" : disabled}>CANCEL SEARCH</button></div><div class="queue-readout"><span>MODE <b>${quickMatchMode.replaceAll("-", " ").toUpperCase()}</b></span><span>SEARCH TIME <b id="search-time">${searchTime()}</b></span><span>LINK <b>${transportLabel.replace("PEER LINK ", "")}</b></span></div><p class="quick-match-status" data-status="${quickMatchStatus}" aria-live="polite">${quickMatchStatus.toUpperCase()} · ${quickMessage}</p></section><section class="private-room"><p class="eyebrow">PRIVATE ROOM</p><p>Keep it practical: create a code for a friend, or join theirs.</p><div class="lobby-controls"><button class="primary" id="create-room" ${disabled}>CREATE ROOM</button><label>DUEL MODE<select id="room-mode" ${disabled}>${modeOptions("original-quick-draw")}</select></label></div><div class="lobby-controls"><label>ROOM CODE<input id="room-code" maxlength="6" autocomplete="off" placeholder="ABC123" ${disabled} /></label><button class="outline" id="join-room" ${disabled}>JOIN ROOM</button></div></section><p class="lobby-message" aria-live="polite">${message}</p>`}`;
   return layout(`<section class="page-header"><p class="eyebrow">TWO GUNSLINGERS. ONE STREET.</p><h1>Multiplayer</h1><p>Casual uses peer-assisted rooms and visible fallback status. Ranked is reserved for an authoritative service.</p></section><section class="lobby"><div class="lobby-status">${room ? `ROOM ${room.code} · ${room.status.toUpperCase()}` : queueKind === "casual" ? "CASUAL LOBBY" : "RANKED"}</div><div class="connection-badge" data-transport="${multiplayer.transportStatus()}">${transportLabel}</div><div class="authority-badge" data-turn-status="${multiplayer.turnStatus()}">${turnLabel}</div><p class="authority-note">TURN is optional for Casual connectivity. Without a valid short-lived ticket, this game uses STUN and the Supabase database fallback. Ranked is not enabled.</p><div class="slots"><div><span>PLAYER ONE</span><b>${hostLabel}</b><small>${room?.roundState.hostReady ? "READY" : "WAITING"}</small></div><div><span>PLAYER TWO</span><b>${guestLabel}</b><small>${room?.roundState.guestReady ? "READY" : "WAITING"}</small></div></div>${roomControls}</section>`);
 }
@@ -402,7 +408,7 @@ function howToView() {
 }
 
 function resultPanel() {
-  const shared = multiplayerRoom?.status === "playing" ? multiplayerRoom.roundState.round : undefined;
+  const shared = liveRoom()?.roundState.round;
   const isHost = multiplayerRoom?.hostId === multiplayerUserId;
   const winner = shared?.winner;
   const outcome = winner ? winner === "tie" ? "tie" : winner === (isHost ? "host" : "guest") ? "win" : "loss" : round.result?.outcome;
@@ -415,7 +421,7 @@ function resultPanel() {
   const modeName = (shared?.gameMode ?? (shared ? multiplayerRoom!.mode : round.mode)).replaceAll("-", " ").toUpperCase();
   const next = shared ? (canStartMultiplayerRound() && !shared.matchWinner ? `<button id="result-next" class="primary">NEXT ROUND</button>` : "") : `<button id="result-rematch" class="primary">REMATCH</button>`;
   const returnAction = shared ? `<button id="result-return" class="outline">RETURN TO LOBBY</button>` : `<button id="result-return" class="outline">CHOOSE ANOTHER MODE</button>`;
-  const series = mode === "showdown-series" || multiplayerRoom?.mode === "showdown-series";
+  const series = mode === "showdown-series" || liveRoom()?.mode === "showdown-series";
   const announcement = series ? outcome === "tie" ? "ROUND TIED. THE HOST DEALS THE REPLAY." : outcome === "win" ? "ROUND WON" : "ROUND LOST" : outcome === "win" ? "YOUR STORY GROWS" : outcome === "loss" ? "THE DUST SETTLES" : "HONORS EVEN";
   return `<section class="result-panel" data-outcome="${outcome}"><p class="eyebrow">ROUND REPORT · ${modeName}</p><h2>${announcement}</h2><p>${shared ? (outcome === "tie" ? "Neither side takes this round." : outcome === "win" ? "You take the round." : "Your rival takes the round.") : result?.message}</p><div class="result-metrics"><span>YOU <b>${mineScore === undefined ? "--" : `${mineScore}${typeof mineScore === "number" && (round.mode === "original-quick-draw" || round.mode === "word-duel" || round.mode === "ghost-challenge") ? " MS" : ""}`}</b></span><span>RIVAL <b>${rivalScore === undefined ? "--" : rivalScore}</b></span><span>STREAK <b>${profile.winStreak}</b></span><span>PROFILE <b>${profile.title}</b></span></div><div class="duel-actions">${next}${returnAction}</div></section>`;
 }
@@ -502,7 +508,7 @@ function keepRoomForm() {
 // rematch. The lobby shows what is left of it then. A game against Ash beside an open room stays.
 let inLiveGame = false;
 function leaveEndedGame() {
-  const live = page === "game" && multiplayerRoom?.status === "playing" && Boolean(multiplayerRoom.roundState.round);
+  const live = page === "game" && Boolean(liveRoom()?.roundState.round);
   if (inLiveGame && !live && page === "game") {
     clearTimers();
     page = "multiplayer";
@@ -531,14 +537,15 @@ function render() {
   drawnView = page === "home" ? homeView() : page === "mode-select" ? modeSelectView() : page === "game" ? gameView() : page === "multiplayer" ? multiplayerView() : page === "profile" ? profileView() : howToView();
   root.innerHTML = drawnView;
   watchSilentRival();
-  if (page === "game" && (mode === "showdown-series" || multiplayerRoom?.mode === "showdown-series")) {
-    const shared = multiplayerRoom?.roundState.round;
+  const liveSeries = liveRoom();
+  if (page === "game" && (mode === "showdown-series" || liveSeries?.mode === "showdown-series")) {
+    const shared = liveSeries?.roundState.round;
     const hostView = multiplayerRoom?.hostId === multiplayerUserId;
     const mine = shared ? hostView ? shared.seriesHostWins ?? 0 : shared.seriesGuestWins ?? 0 : seriesPlayerWins;
     const rival = shared ? hostView ? shared.seriesGuestWins ?? 0 : shared.seriesHostWins ?? 0 : seriesOpponentWins;
     const fallbackMode: DirectGameMode | undefined = round.mode === "word-duel" || round.mode === "trail-trace" || round.mode === "bottle-shot" || round.mode === "rock-paper-scissors" ? round.mode : undefined;
     const gameMode = shared?.gameMode ?? (round.mode === "original-quick-draw" ? seriesNextMode : fallbackMode);
-    if (gameMode && !seriesPresentation && !((mine === 3 || rival === 3))) root.querySelector(".masthead")?.insertAdjacentHTML("afterend", seriesHud(gameMode, mine, rival, shared?.seriesRound ?? round.number, shared?.startAt ? Math.max(0, Math.ceil((multiplayer.localTime(shared.startAt) - Date.now()) / 1000)) : undefined, multiplayerRoom ? seriesControllerLabel(multiplayerRoom) : "ASH DEALS THE NEXT TEST"));
+    if (gameMode && !seriesPresentation && !((mine === 3 || rival === 3))) root.querySelector(".masthead")?.insertAdjacentHTML("afterend", seriesHud(gameMode, mine, rival, shared?.seriesRound ?? round.number, shared?.startAt ? Math.max(0, Math.ceil((multiplayer.localTime(shared.startAt) - Date.now()) / 1000)) : undefined, liveSeries ? seriesControllerLabel(liveSeries) : "ASH DEALS THE NEXT TEST"));
     root.querySelector(".scoreboard")?.insertAdjacentHTML("afterbegin", `<div><span>SHOWDOWN SERIES</span><b>${mine} - ${rival} / FIRST TO 3</b></div>`);
   }
   if (page === "game") root.querySelector(".scoreboard")?.insertAdjacentHTML("afterend", resultPanel());
@@ -576,14 +583,15 @@ function render() {
   root.querySelector("#ready-room")?.addEventListener("click", () => void toggleReady());
   root.querySelector("#back-to-duel")?.addEventListener("click", backToDuel);
   root.querySelector("#leave-room")?.addEventListener("click", () => void leaveRoom());
+  root.querySelector("#open-seat")?.addEventListener("click", () => void openSeat());
   root.querySelector("#leave-duel")?.addEventListener("click", () => void leaveRoom());
   root.querySelector("#next-round")?.addEventListener("click", () => void startMultiplayerRound());
   root.querySelector("#result-next")?.addEventListener("click", () => void startMultiplayerRound());
   root.querySelector("#result-rematch")?.addEventListener("click", () => mode === "showdown-series" ? startSeriesRound() : beginRound());
   root.querySelector("#series-begin")?.addEventListener("click", startSeriesRound);
-  root.querySelector("#series-rematch")?.addEventListener("click", () => multiplayerRoom?.status === "playing" ? void rematchMultiplayerSeries() : rematchSeries());
-  root.querySelector("#series-return")?.addEventListener("click", () => multiplayerRoom?.status === "playing" ? void leaveRoom() : nav("mode-select"));
-  root.querySelector("#result-return")?.addEventListener("click", () => multiplayerRoom?.status === "playing" ? void leaveRoom() : nav("mode-select"));
+  root.querySelector("#series-rematch")?.addEventListener("click", () => liveRoom() ? void rematchMultiplayerSeries() : rematchSeries());
+  root.querySelector("#series-return")?.addEventListener("click", () => liveRoom() ? void leaveRoom() : nav("mode-select"));
+  root.querySelector("#result-return")?.addEventListener("click", () => liveRoom() ? void leaveRoom() : nav("mode-select"));
   root.querySelector<HTMLSelectElement>("#quick-match-mode")?.addEventListener("change", event => { quickMatchMode = (event.target as HTMLSelectElement).value as MultiplayerGameMode; });
   root.querySelector("#quick-game")?.addEventListener("click", () => void startQuickMatch());
   root.querySelector("#cancel-search")?.addEventListener("click", () => void cancelQuickMatch());
@@ -634,7 +642,7 @@ function setupTrailCanvas(canvas: HTMLCanvasElement) {
     traceDrawing = false;
     const result = scoreTrail(tracePoints, trail);
     if (!isValidTrailScore(result)) { multiplayerNotice = "Trace must reach the end with at least 55% accuracy. Try again."; tracePoints = []; drawTrailCanvas(context, canvas.clientWidth, canvas.clientHeight, trail, tracePoints); if (page === "game") render(); return; }
-    if (multiplayerRoom?.status === "playing") void submitTrailScore(result);
+    if (liveRoom()) void submitTrailScore(result);
     else finishTrail(result);
     if (trailWaits) render();
   };
@@ -668,11 +676,14 @@ function followRoom(nextRoom: Room) {
       recordedMultiplayerRounds.add(finished.id);
       recordResult(finished.gameMode ?? nextRoom.mode, finished.winner === (nextRoom.hostId === multiplayerUserId ? "host" : "guest") ? "win" : "loss");
     }
+    if (againstAsh) leaveAsh();
     syncMultiplayerRound(nextRoom.roundState.round);
     if (page !== "game") { mode = nextRoom.mode; page = "game"; }
     if (nextRoom.hostId === multiplayerUserId && (nextRoom.roundState.round.hostAction || nextRoom.roundState.round.guestAction) && !nextRoom.roundState.round.winner) void resolveMultiplayerRound(nextRoom.roundState.round.id);
   }
 }
+// A round of the room takes the place of the duel against Ash, whose timers must not count as its own.
+function leaveAsh() { clearTimers(); againstAsh = false; mode = multiplayerRoom!.mode; }
 function backToDuel() {
   const shared = multiplayerRoom?.roundState.round;
   if (!shared || multiplayerRoom?.status !== "playing") return;
@@ -685,7 +696,7 @@ function correctRound() {
   const shared = multiplayerRoom?.roundState.round;
   if (!shared || multiplayerRoom?.status !== "playing" || shared.winner || multiplayerSignal?.roundId === shared.id) return;
   if (bell?.roundId === shared.id && Date.now() < bell.at) keepBell({ roundId: shared.id, at: Math.max(multiplayer.localTime(shared.startAt), Date.now()) });
-  if (page === "game") syncMultiplayerRound(shared);
+  if (page === "game" && liveRoom()) syncMultiplayerRound(shared);
 }
 function listenToRoom() {
   stopRoomSubscription?.();
@@ -695,6 +706,7 @@ function listenToRoom() {
     if (current?.id === roundId && multiplayerRoom?.hostId === multiplayerUserId && !current.winner) void resolveMultiplayerRound(roundId);
   });
   multiplayer.onClock(correctRound);
+  multiplayer.onGuestSilence(() => { if (page === "multiplayer") renderRoom(); });
   const session = multiplayerSession;
   let channelNotice = "";
   stopRoomSubscription = multiplayer.subscribeToRoom(nextRoom => {
@@ -709,6 +721,12 @@ function listenToRoom() {
     if (session !== multiplayerSession || !channelNotice || multiplayerNotice !== channelNotice) return;
     multiplayerNotice = channelNotice = "";
     if (page === "multiplayer") renderRoom();
+  }, () => {
+    if (session !== multiplayerSession) return;
+    resetMultiplayerState();
+    multiplayerNotice = "The host had no word from you and opened your seat. Type the code to take it again.";
+    if (page === "game") page = "multiplayer";
+    if (page === "multiplayer") render();
   });
 }
 async function roomAction(action: () => Promise<void>) {
@@ -747,12 +765,20 @@ function createRoom() {
 }
 function joinRoom() {
   const code = root.querySelector<HTMLInputElement>("#room-code")?.value ?? "";
-  return enterPrivateRoom(async () => { multiplayerUserId = await multiplayer.authenticate(); multiplayerRoom = await multiplayer.joinRoom(code); multiplayerRoom = await multiplayer.setDisplayName(profile.displayName); multiplayerNotice = `Joined room ${multiplayerRoom.code}. Ready up when you are set.`; listenToRoom(); returnToRound(multiplayerRoom); });
+  return enterPrivateRoom(async () => { multiplayerUserId = await multiplayer.authenticate(); multiplayerRoom = await multiplayer.joinRoom(code); multiplayerRoom = await multiplayer.setDisplayName(profile.displayName); multiplayerNotice = multiplayerRoom.hostId === multiplayerUserId ? `You are back in your room ${multiplayerRoom.code}.` : `Joined room ${multiplayerRoom.code}. Ready up when you are set.`; listenToRoom(); returnToRound(multiplayerRoom); });
 }
 function toggleReady() { return roomAction(async () => {
   multiplayerRoom = await multiplayer.setReady(!(multiplayerRoom?.hostId === multiplayerUserId ? multiplayerRoom?.roundState.hostReady : multiplayerRoom?.roundState.guestReady));
   if (multiplayerRoom.status === "ready" && canStartMultiplayerRound(multiplayerRoom)) void startMultiplayerRound();
 }); }
+function openSeat() {
+  return roomAction(async () => {
+    multiplayerRoom = await multiplayer.openSeat();
+    multiplayerNotice = multiplayerRoom.guestId ? "Your rival is back and keeps his seat." : "The seat is open again. Share the code to fill it.";
+    // The button is gone now.
+    if (focusWaits) focusWaits = { selector: "#ready-room", place: 0 };
+  });
+}
 function resetMultiplayerState() {
   multiplayerSession++;
   clearTimers();
@@ -939,6 +965,9 @@ async function startMultiplayerRound() {
     const nextRoom = await multiplayer.startRound(shared);
     if (session !== multiplayerSession) return;
     multiplayerRoom = nextRoom;
+    if (againstAsh) leaveAsh();
+    // He may have opened another page while the round was on its way, and that one does not listen to the room.
+    if (!stopRoomSubscription) listenToRoom();
     syncMultiplayerRound(shared);
     mode = room.mode;
     page = "game";
@@ -1101,7 +1130,7 @@ async function submitTrailScore(result: { score: number; progress: number; accur
 function untilNextLook(startAt: number) { return Math.min(250, Math.ceil(bottleTargetMs - (Date.now() - startAt) % bottleTargetMs)); }
 // The bottles stay on the page while the mouse button is down, so the one that was up when it went down counts.
 function shootBottle(id: number, aimedAt: number) {
-  const live = multiplayerRoom?.status === "playing";
+  const live = Boolean(liveRoom());
   const seed = live ? multiplayerRoom!.roundState.round!.targetSeed! : round.mode === "bottle-shot" ? round.targetSeed : 0;
   const startAt = live ? multiplayer.localTime(multiplayerRoom!.roundState.round!.startAt) : round.mode === "bottle-shot" ? round.startAt! : 0;
   const endAt = live ? multiplayer.localTime(multiplayerRoom!.roundState.round!.endAt!) : round.mode === "bottle-shot" ? round.endAt! : 0;
@@ -1122,7 +1151,7 @@ function shootBottle(id: number, aimedAt: number) {
 }
 
 function shootBottleMiss() {
-  const live = multiplayerRoom?.status === "playing";
+  const live = Boolean(liveRoom());
   const startAt = live ? multiplayer.localTime(multiplayerRoom!.roundState.round!.startAt) : round.mode === "bottle-shot" ? round.startAt! : 0;
   const endAt = live ? multiplayer.localTime(multiplayerRoom!.roundState.round!.endAt!) : round.mode === "bottle-shot" ? round.endAt! : 0;
   if (Date.now() < startAt || Date.now() >= endAt) return;
@@ -1243,7 +1272,7 @@ async function rematchMultiplayerSeries() {
 }
 function chooseRps(choice: RpsChoice) {
   playSound("click");
-  if (multiplayerRoom?.status === "playing") { void sendRpsChoice(choice); return; }
+  if (liveRoom()) { void sendRpsChoice(choice); return; }
   if (round.mode !== "rock-paper-scissors" || round.phase !== "choosing") return;
   const opponentChoice = aiRpsChoice(aiDifficulty);
   round = { ...round, playerChoice: choice, opponentChoice, phase: "result" };
@@ -1290,11 +1319,12 @@ function finishBottleRound() {
 }
 function takeAction(allowFalseStart = false) {
   playSound("click");
-  if (multiplayerRoom?.status === "playing") {
-    const shared = multiplayerRoom.roundState.round;
+  const room = liveRoom();
+  if (room) {
+    const shared = room.roundState.round;
     const early = shared && multiplayerSignal?.roundId !== shared.id;
     // The other games are played with a word, a line, a bottle or a sign.
-    if (shared && (early ? allowFalseStart : (shared.gameMode ?? multiplayerRoom.mode) === "original-quick-draw")) void sendMultiplayerAction(early);
+    if (shared && (early ? allowFalseStart : (shared.gameMode ?? room.mode) === "original-quick-draw")) void sendMultiplayerAction(early);
     return;
   }
   if (round.phase === "menu" || round.phase === "result") mode === "showdown-series" ? startSeriesRound() : beginRound();
@@ -1302,9 +1332,10 @@ function takeAction(allowFalseStart = false) {
   else if ((round.mode === "original-quick-draw" || round.mode === "ghost-challenge") && round.phase === "draw") { playSound("shot"); finish(resolveShot(Math.round(performance.now() - round.drawAt!), round.opponentReactionMs!)); }
 }
 function submitWord() {
-  if (multiplayerRoom?.status === "playing") {
+  const room = liveRoom();
+  if (room) {
     const input = root.querySelector<HTMLInputElement>("#word-input");
-    if (input?.value.trim().toUpperCase() === multiplayerRoom.roundState.round?.word) void sendMultiplayerAction();
+    if (input?.value.trim().toUpperCase() === room.roundState.round?.word) void sendMultiplayerAction();
     else input?.focus();
     return;
   }
@@ -1326,7 +1357,7 @@ function finish(result: DuelResult) {
 
 // From the wait until his shot the space bar is the player's trigger, whatever has the focus.
 function drawUnderWay() {
-  const shared = multiplayerRoom?.status === "playing" ? multiplayerRoom.roundState.round : undefined;
+  const shared = liveRoom()?.roundState.round;
   if (!shared) return (round.mode === "original-quick-draw" || round.mode === "ghost-challenge") && (round.phase === "waiting" || round.phase === "draw");
   const mine = multiplayerRoom!.hostId === multiplayerUserId ? shared.hostAction : shared.guestAction;
   return (shared.gameMode ?? multiplayerRoom!.mode) === "original-quick-draw" && !mine && !shared.winner;

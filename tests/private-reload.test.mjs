@@ -23,9 +23,9 @@ const inLobby = player => player.waitForSelector("#create-room:enabled", { timeo
 const sign = (player, name) => player.click(`[data-rps-choice="${name}"]:enabled`, { timeout: 9000 });
 const played = player => player.evaluate(() => JSON.parse(localStorage.getItem("high-noon-stats") ?? '{"wins":0,"losses":0}'));
 const named = name => name === "guest" ? [guest, host] : [host, guest];
-async function typeCode() {
-  await guest.fill("#room-code", "ABC234");
-  await guest.click("#join-room:enabled");
+async function typeCode(player = guest) {
+  await player.fill("#room-code", "ABC234");
+  await player.click("#join-room:enabled");
 }
 async function join() {
   await typeCode();
@@ -160,6 +160,47 @@ test("the guest who types the code again is back in the round that is being play
   await inLobby(guest);
   await typeCode();
   await sign(guest, "paper");
+  for (const each of [host, guest]) await each.waitForSelector(".result-panel", { timeout: 6000 });
+  assert.equal(town.room().round_state.round.winner, "guest");
+  assert.deepEqual(town.errors, []);
+});
+
+test("the host whose tab has forgotten the room gets back in with the code", async () => {
+  await join();
+  await host.addInitScript(() => sessionStorage.clear());
+  await reload(host);
+  await inLobby(host);
+  await typeCode(host);
+  await inRoom(host);
+  assert.equal(await host.locator(".lobby-message").innerText(), "You are back in your room ABC234.");
+  assert.deepEqual([town.room().host_id, town.room().guest_id], [ids.host, ids.guest]);
+  await readyUp();
+  await playRound();
+  assert.deepEqual(town.errors, []);
+});
+
+test("the host who types his code before anybody has joined does not take the other seat", async () => {
+  await host.addInitScript(() => sessionStorage.clear());
+  await reload(host);
+  await inLobby(host);
+  await typeCode(host);
+  await inRoom(host);
+  assert.equal(town.room().guest_id, null);
+  await join();
+  await readyUp();
+  await playRound();
+  assert.deepEqual(town.errors, []);
+});
+
+test("the host who types the code again is back in the round that is being played", async () => {
+  await join();
+  await readyUp();
+  await sign(guest, "paper");
+  await host.addInitScript(() => sessionStorage.clear());
+  await reload(host);
+  await inLobby(host);
+  await typeCode(host);
+  await sign(host, "rock");
   for (const each of [host, guest]) await each.waitForSelector(".result-panel", { timeout: 6000 });
   assert.equal(town.room().round_state.round.winner, "guest");
   assert.deepEqual(town.errors, []);
